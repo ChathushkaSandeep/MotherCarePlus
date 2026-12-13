@@ -472,6 +472,38 @@ public class DoctorService {
 
     // ─── Doctor Profile ───────────────────────────────────────────────────
 
+    @Transactional
+    public Map<String, Object> updatePatientRiskStatus(Integer motherId, String rawStatus) {
+        if (rawStatus == null || rawStatus.isBlank()) {
+            throw new IllegalArgumentException("Pregnancy status is required.");
+        }
+        List<String> allowed = List.of("Active", "High Risk", "Approaching Delivery", "Delivered");
+        String normalized = allowed.stream()
+                .filter(s -> s.equalsIgnoreCase(rawStatus.trim()))
+                .findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Invalid status. Allowed: Active, High Risk, Approaching Delivery, Delivered"));
+
+        motherRepository.findById(motherId)
+                .orElseThrow(() -> new RuntimeException("Mother not found: " + motherId));
+
+        Pregnancy pregnancy = pregnancyRepository.findByMotherId(motherId)
+                .orElseGet(() -> {
+                    Pregnancy p = new Pregnancy();
+                    p.setMotherId(motherId);
+                    p.setStartDate(LocalDate.now().toString());
+                    p.setCurrentWeek(1);
+                    return p;
+                });
+        pregnancy.setStatus(normalized);
+        pregnancyRepository.save(pregnancy);
+
+        return Map.of(
+                "success", true,
+                "motherId", motherId,
+                "status", normalized
+        );
+    }
+
     public Optional<Doctor> getDoctorProfile(Integer doctorId) {
         return doctorRepository.findById(doctorId);
     }

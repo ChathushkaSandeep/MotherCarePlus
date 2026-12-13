@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useToast } from './Toast';
+import { isValidEmail, isValidPhone } from '../utils/validation';
 
 function LoginVisualPanel() {
   const streams = [
@@ -206,6 +207,7 @@ export function LoginPage({ onLogin, onBackToHome }) {
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
   const [loading, setLoading] = useState(false);
 
   // Forgot password state
@@ -217,22 +219,51 @@ export function LoginPage({ onLogin, onBackToHome }) {
   const [resetConfirmPassword, setResetConfirmPassword] = useState('');
   const [resetNotice, setResetNotice] = useState('');
 
+  const clearFieldError = (field) => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    const errs = {};
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      errs.email = 'Staff email address is required.';
+    } else if (!isValidEmail(trimmedEmail)) {
+      errs.email = 'Enter a valid email address (e.g. admin@mothercare.lk).';
+    }
+    if (!password) {
+      errs.password = 'Portal password is required.';
+    } else if (password.length < 4) {
+      errs.password = 'Password must be at least 4 characters.';
+    }
+
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
+      return;
+    }
+    setFieldErrors({});
     setLoading(true);
     try {
-      const res = await api.login(email, password);
-      if (res.success) {
+      const res = await api.login(trimmedEmail, password);
+      if (res && res.success) {
         toast.success('Welcome Back', `Signed in as ${res.user.name}`);
         onLogin(res.user);
       } else {
-        setError(res.message || 'Invalid credentials');
-        toast.error('Sign In Failed', res.message || 'Please check your credentials.');
+        const msg = res?.message || 'Invalid email or password.';
+        setError(msg);
+        toast.error('Sign In Failed', msg);
       }
     } catch (err) {
-      setError(err.message);
-      toast.error('Sign In Failed', err.message);
+      const msg = err?.message || 'Unable to sign in. Please try again.';
+      setError(msg);
+      toast.error('Sign In Failed', msg);
     } finally {
       setLoading(false);
     }
@@ -243,6 +274,7 @@ export function LoginPage({ onLogin, onBackToHome }) {
     setEmail(e);
     setPassword(p);
     setError('');
+    setFieldErrors({});
   };
 
   const openResetMode = () => {
@@ -254,15 +286,34 @@ export function LoginPage({ onLogin, onBackToHome }) {
     setResetConfirmPassword('');
     setResetNotice('');
     setError('');
+    setFieldErrors({});
   };
 
   const handleRequestResetCode = async (e) => {
     e.preventDefault();
     setError('');
     setResetNotice('');
+    const errs = {};
+    const trimmedEmail = email.trim();
+    const trimmedPhone = resetPhone.trim();
+    if (!trimmedEmail) {
+      errs.email = 'Registered email is required.';
+    } else if (!isValidEmail(trimmedEmail)) {
+      errs.email = 'Enter a valid email address.';
+    }
+    if (!trimmedPhone) {
+      errs.resetPhone = 'Registered phone number is required.';
+    } else if (!isValidPhone(trimmedPhone)) {
+      errs.resetPhone = 'Enter a valid phone number (e.g. 0772345678).';
+    }
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
+      return;
+    }
+    setFieldErrors({});
     setLoading(true);
     try {
-      const res = await api.forgotPassword(email.trim(), resetPhone.trim());
+      const res = await api.forgotPassword(trimmedEmail, trimmedPhone);
       setResetStep(2);
       if (res?.verificationCode) {
         setResetOtp(res.verificationCode);
@@ -272,8 +323,9 @@ export function LoginPage({ onLogin, onBackToHome }) {
       }
       toast.success('Account Verified', 'Enter your verification code and new password.');
     } catch (err) {
-      setError(err.message);
-      toast.error('Verification Failed', err.message);
+      const msg = err?.message || 'Verification failed.';
+      setError(msg);
+      toast.error('Verification Failed', msg);
     } finally {
       setLoading(false);
     }
@@ -282,24 +334,42 @@ export function LoginPage({ onLogin, onBackToHome }) {
   const handleResetPassword = async (e) => {
     e.preventDefault();
     setError('');
-    if (resetNewPassword.length < 6) {
-      setError('Password must be at least 6 characters.');
-      return;
+    const errs = {};
+    const trimmedEmail = email.trim();
+    const trimmedPhone = resetPhone.trim();
+    const trimmedOtp = resetOtp.trim();
+
+    if (!trimmedEmail || !isValidEmail(trimmedEmail)) {
+      errs.email = 'Enter a valid registered email address.';
+    }
+    if (!trimmedPhone || !isValidPhone(trimmedPhone)) {
+      errs.resetPhone = 'Enter a valid registered phone number.';
+    }
+    if (!/^\d{6}$/.test(trimmedOtp)) {
+      errs.resetOtp = 'Enter the 6-digit numeric verification code.';
+    }
+    if (!resetNewPassword || resetNewPassword.length < 6) {
+      errs.resetNewPassword = 'New password must be at least 6 characters.';
     }
     if (resetNewPassword !== resetConfirmPassword) {
-      setError('Passwords do not match.');
+      errs.resetConfirmPassword = 'Passwords do not match.';
+    }
+    if (Object.keys(errs).length > 0) {
+      setFieldErrors(errs);
       return;
     }
+    setFieldErrors({});
     setLoading(true);
     try {
-      await api.resetPassword(email.trim(), resetOtp.trim(), resetNewPassword);
+      await api.resetPassword(trimmedEmail, trimmedOtp, resetNewPassword);
       toast.success('Password Reset', 'You can now sign in with your new password.');
       setPassword('');
       setResetMode(false);
       setResetNotice('');
     } catch (err) {
-      setError(err.message);
-      toast.error('Reset Failed', err.message);
+      const msg = err?.message || 'Password reset failed.';
+      setError(msg);
+      toast.error('Reset Failed', msg);
     } finally {
       setLoading(false);
     }
@@ -385,7 +455,7 @@ export function LoginPage({ onLogin, onBackToHome }) {
             )}
 
             {resetMode ? (
-              <form className="login-form" onSubmit={resetStep === 1 ? handleRequestResetCode : handleResetPassword}>
+              <form className="login-form" noValidate onSubmit={resetStep === 1 ? handleRequestResetCode : handleResetPassword}>
                 {resetNotice && (
                   <div style={{ background: '#f5f3ff', color: '#6b21a8', padding: '0.75rem 1rem', borderRadius: 'var(--radius-sm)', fontSize: '0.82rem', marginBottom: '1.1rem', borderLeft: '3px solid #9333ea', fontWeight: 600 }}>
                     {resetNotice}
@@ -399,12 +469,14 @@ export function LoginPage({ onLogin, onBackToHome }) {
                     <input
                       type="email"
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
+                      onChange={(e) => { setEmail(e.target.value); clearFieldError('email'); }}
                       placeholder="e.g. doctor@mothercare.lk"
+                      className={fieldErrors.email ? 'input-error' : ''}
                       style={{ paddingLeft: '2.5rem' }}
-                      required
+                      aria-invalid={!!fieldErrors.email}
                     />
                   </div>
+                  {fieldErrors.email && <span className="field-error">{fieldErrors.email}</span>}
                 </div>
 
                 <div className="field">
@@ -412,10 +484,12 @@ export function LoginPage({ onLogin, onBackToHome }) {
                   <input
                     type="tel"
                     value={resetPhone}
-                    onChange={(e) => setResetPhone(e.target.value)}
+                    onChange={(e) => { setResetPhone(e.target.value); clearFieldError('resetPhone'); }}
                     placeholder="e.g. 0772345678"
-                    required
+                    className={fieldErrors.resetPhone ? 'input-error' : ''}
+                    aria-invalid={!!fieldErrors.resetPhone}
                   />
+                  {fieldErrors.resetPhone && <span className="field-error">{fieldErrors.resetPhone}</span>}
                 </div>
 
                 {resetStep === 2 && (
@@ -424,32 +498,39 @@ export function LoginPage({ onLogin, onBackToHome }) {
                       <label>6-Digit Verification Code *</label>
                       <input
                         type="text"
+                        inputMode="numeric"
                         maxLength={6}
                         value={resetOtp}
-                        onChange={(e) => setResetOtp(e.target.value)}
+                        onChange={(e) => { setResetOtp(e.target.value.replace(/\D/g, '')); clearFieldError('resetOtp'); }}
                         placeholder="Enter 6-digit code"
-                        required
+                        className={fieldErrors.resetOtp ? 'input-error' : ''}
+                        aria-invalid={!!fieldErrors.resetOtp}
                       />
+                      {fieldErrors.resetOtp && <span className="field-error">{fieldErrors.resetOtp}</span>}
                     </div>
                     <div className="field">
                       <label>New Password *</label>
                       <input
                         type="password"
                         value={resetNewPassword}
-                        onChange={(e) => setResetNewPassword(e.target.value)}
+                        onChange={(e) => { setResetNewPassword(e.target.value); clearFieldError('resetNewPassword'); }}
                         placeholder="Minimum 6 characters"
-                        required
+                        className={fieldErrors.resetNewPassword ? 'input-error' : ''}
+                        aria-invalid={!!fieldErrors.resetNewPassword}
                       />
+                      {fieldErrors.resetNewPassword && <span className="field-error">{fieldErrors.resetNewPassword}</span>}
                     </div>
                     <div className="field">
                       <label>Confirm New Password *</label>
                       <input
                         type="password"
                         value={resetConfirmPassword}
-                        onChange={(e) => setResetConfirmPassword(e.target.value)}
+                        onChange={(e) => { setResetConfirmPassword(e.target.value); clearFieldError('resetConfirmPassword'); }}
                         placeholder="Re-enter new password"
-                        required
+                        className={fieldErrors.resetConfirmPassword ? 'input-error' : ''}
+                        aria-invalid={!!fieldErrors.resetConfirmPassword}
                       />
+                      {fieldErrors.resetConfirmPassword && <span className="field-error">{fieldErrors.resetConfirmPassword}</span>}
                     </div>
                   </>
                 )}
@@ -467,7 +548,7 @@ export function LoginPage({ onLogin, onBackToHome }) {
                 <div style={{ marginTop: '0.9rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <button
                     type="button"
-                    onClick={() => { setResetMode(false); setError(''); }}
+                    onClick={() => { setResetMode(false); setError(''); setFieldErrors({}); }}
                     style={{ background: 'none', border: 'none', color: 'var(--rose-600)', fontSize: '0.82rem', fontWeight: 700, cursor: 'pointer' }}
                   >
                     ← Back to Sign In
@@ -485,7 +566,7 @@ export function LoginPage({ onLogin, onBackToHome }) {
                 </div>
               </form>
             ) : (
-            <form className="login-form" onSubmit={handleSubmit}>
+            <form className="login-form" noValidate onSubmit={handleSubmit}>
               <div className="field">
                 <label>Staff Email *</label>
                 <div style={{ position: 'relative' }}>
@@ -493,12 +574,14 @@ export function LoginPage({ onLogin, onBackToHome }) {
                   <input
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => { setEmail(e.target.value); clearFieldError('email'); }}
                     placeholder="e.g. admin@mothercare.lk"
+                    className={fieldErrors.email ? 'input-error' : ''}
                     style={{ paddingLeft: '2.5rem' }}
-                    required
+                    aria-invalid={!!fieldErrors.email}
                   />
                 </div>
+                {fieldErrors.email && <span className="field-error">{fieldErrors.email}</span>}
               </div>
 
               <div className="field">
@@ -518,12 +601,14 @@ export function LoginPage({ onLogin, onBackToHome }) {
                   <input
                     type={showPassword ? 'text' : 'password'}
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => { setPassword(e.target.value); clearFieldError('password'); }}
                     placeholder="••••••••"
+                    className={fieldErrors.password ? 'input-error' : ''}
                     style={{ paddingLeft: '2.5rem' }}
-                    required
+                    aria-invalid={!!fieldErrors.password}
                   />
                 </div>
+                {fieldErrors.password && <span className="field-error">{fieldErrors.password}</span>}
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.15rem', fontSize: '0.8rem', color: 'var(--slate-600)' }}>

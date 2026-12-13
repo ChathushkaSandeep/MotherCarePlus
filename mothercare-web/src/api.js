@@ -79,11 +79,32 @@ function saveMockState(state) {
 // Global flag to track if backend was reachable
 let backendOnline = null;
 
+function extractErrorMessage(errBody, status, statusText) {
+  if (errBody && typeof errBody === 'object') {
+    if (errBody.message) return errBody.message;
+    if (errBody.error && typeof errBody.error === 'string' && errBody.error !== 'Bad Request') {
+      return errBody.error;
+    }
+    if (errBody.errors && typeof errBody.errors === 'object') {
+      const firstVal = Object.values(errBody.errors)[0];
+      if (typeof firstVal === 'string') return firstVal;
+      if (Array.isArray(firstVal) && firstVal[0]) return String(firstVal[0]);
+    }
+  }
+  if (status === 401) return 'Session expired or unauthorized. Please sign in again.';
+  if (status === 403) return 'You do not have permission to perform this action.';
+  if (status === 404) return 'Requested record was not found.';
+  if (status === 409) return 'A conflicting record already exists.';
+  if (status >= 500) return 'Server encountered an unexpected error. Please try again.';
+  return statusText || 'Request failed';
+}
+
 async function request(url, options = {}, mockFallback = null) {
   const isWriteOp = options.method && options.method !== 'GET';
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000); // 8s timeout
+
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000); // 8s timeout
     const token = localStorage.getItem('mc_token');
 
     const res = await fetch(`${BASE}${url}`, {
@@ -98,15 +119,27 @@ async function request(url, options = {}, mockFallback = null) {
     });
     clearTimeout(timeoutId);
 
+    const rawText = await res.text();
+    let parsedBody = null;
+    if (rawText) {
+      try {
+        parsedBody = JSON.parse(rawText);
+      } catch {
+        parsedBody = { message: rawText };
+      }
+    }
+
     if (!res.ok) {
-      const errBody = await res.json().catch(() => ({ message: res.statusText }));
-      const httpErr = new Error(errBody.message || 'Request failed');
+      const httpErr = new Error(extractErrorMessage(parsedBody, res.status, res.statusText));
       httpErr.isHttpError = true;
+      httpErr.status = res.status;
       throw httpErr;
     }
+
     backendOnline = true;
-    return await res.json();
+    return parsedBody !== null ? parsedBody : { success: true };
   } catch (err) {
+    clearTimeout(timeoutId);
     if (err.isHttpError) {
       backendOnline = true;
       throw err;
@@ -115,12 +148,18 @@ async function request(url, options = {}, mockFallback = null) {
     // For write operations (POST/PUT/DELETE), never silently fall to mock — surface the error
     if (isWriteOp) {
       console.error(`[API] Backend write failed for ${url}:`, err.message);
+      if (err.name === 'AbortError') {
+        throw new Error('Request timed out. The server took too long to respond.');
+      }
       throw new Error('Backend unreachable. Please ensure the server is running.');
     }
     // Read-only fallback to mock data when backend is down
     if (mockFallback !== null) {
       console.warn(`[API] Using mock fallback for GET ${url}`);
       return typeof mockFallback === 'function' ? mockFallback() : mockFallback;
+    }
+    if (err.name === 'AbortError') {
+      throw new Error('Request timed out. Please check your connection.');
     }
     throw err;
   }
@@ -304,6 +343,13 @@ export const api = {
 
   doctorPatients: async (doctorId) => request(`/doctor/patients?doctorId=${doctorId || ''}`, {}, () => loadMockState().mothers),
 
+  updatePatientRiskStatus: async (motherId, status) => request(`/doctor/patients/${motherId}/risk-status`, { method: 'PUT', body: JSON.stringify({ status }) }, () => {
+    const db = loadMockState();
+    db.mothers = db.mothers.map(mo => mo.motherId === Number(motherId) ? { ...mo, pregnancyStatus: status, riskLevel: status === 'High Risk' ? 'High Risk' : 'Normal' } : mo);
+    saveMockState(db);
+    return { success: true, motherId: Number(motherId), status };
+  }),
+
   patientDossier: async (motherId) => request(`/doctor/patients/${motherId}/dossier`, {}, () => {
     const db = loadMockState();
     const mother = db.mothers.find(m => m.motherId === Number(motherId)) || db.mothers[0];
@@ -448,7 +494,27 @@ export const api = {
     return { success: true };
   }),
 
-  getNotifications: async () => request('/notifications', {}, () => loadMockState().notifications),
+  getNotifications: async () => {
+    const list = await request('/notifications', {}, () => loadMockState().notifications);
+    if (!Array.isArray(list)) return [];
+    const seen = new Map();
+    const deduped = [];
+    for (const item of list) {
+      if (item.type === 'Broadcast') {
+        const key = `${item.type}|${item.title || ''}|${item.message || ''}|${item.createdAt || ''}`;
+        if (seen.has(key)) {
+          seen.get(key).recipientCount += 1;
+          continue;
+        }
+        const entry = { ...item, recipientCount: 1 };
+        seen.set(key, entry);
+        deduped.push(entry);
+      } else {
+        deduped.push(item);
+      }
+    }
+    return deduped;
+  },
   sendBroadcastNotification: async (n) => request('/notifications', { method: 'POST', body: JSON.stringify(n) }, () => {
     const db = loadMockState();
     const newNotif = { id: Date.now(), type: 'Broadcast', createdAt: new Date().toISOString().replace('T', ' ').slice(0, 16), ...n };

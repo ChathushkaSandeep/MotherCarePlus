@@ -1541,3 +1541,57 @@ body {
     display: none !important;
   }
 }
+
+/* Form Validation & Error States */
+.field-error {
+  color: #dc2626;
+  font-size: 0.76rem;
+  font-weight: 600;
+  margin-top: 0.3rem;
+  display: block;
+}
+
+.form-group input.input-error,
+.form-group select.input-error,
+.form-group textarea.input-error,
+.login-form .field input.input-error {
+  border-color: #ef4444 !important;
+  background: #fef2f2;
+}
+
+.form-group input.input-error:focus,
+.form-group select.input-error:focus,
+.form-group textarea.input-error:focus,
+.login-form .field input.input-error:focus {
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.14) !important;
+}
+
+.error-banner {
+  background: #fef2f2;
+  color: #dc2626;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.84rem;
+  margin-bottom: 1rem;
+  border-left: 3px solid #ef4444;
+  font-weight: 600;
+}
+
+.error-state-box {
+  text-align: center;
+  padding: 3rem 1.5rem;
+  color: var(--slate-600);
+}
+
+.error-state-box h3 {
+  font-size: 1.1rem;
+  font-weight: 800;
+  color: var(--slate-900);
+  margin: 0.75rem 0 0.35rem;
+}
+
+.error-state-box p {
+  font-size: 0.88rem;
+  color: var(--slate-500);
+  margin-bottom: 1.25rem;
+}
