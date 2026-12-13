@@ -46,6 +46,16 @@ import { ToastProvider, useToast } from './components/Toast';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LandingPage } from './components/LandingPage';
 import { LoginPage } from './components/LoginPage';
+import {
+  isValidEmail,
+  isValidPhone,
+  isValidBloodPressure,
+  isValidUrl,
+  isTodayOrFutureDate,
+  validateImageFile,
+  validateMotherForm,
+  validateStaffForm,
+} from './utils/validation';
 
 const RefreshContext = React.createContext(0);
 
@@ -141,6 +151,23 @@ function LoadingSpinner() {
   );
 }
 
+function ErrorState({ message, onRetry }) {
+  return (
+    <div className="card-modern">
+      <div className="error-state-box">
+        <AlertTriangle size={40} color="#ef4444" style={{ margin: '0 auto' }} />
+        <h3>Unable to Load Data</h3>
+        <p>{message || 'An unexpected error occurred while fetching records.'}</p>
+        {onRetry && (
+          <button className="btn-primary btn-sm" onClick={onRetry} style={{ margin: '0 auto' }}>
+            <RefreshCw size={14} /> Try Again
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /* ═══════════════════════════════════════════════════════════════════════════
    GLOBAL SEARCH MODAL — Spotlight-style, role-aware
    ═══════════════════════════════════════════════════════════════════════════ */
@@ -157,8 +184,10 @@ function GlobalSearchModal({ user, onClose, onNavigate }) {
   useEffect(() => {
     if (!query.trim()) {
       setResults({ mothers: [], doctors: [], midwives: [], appointments: [] });
+      setLoading(false);
       return;
     }
+    let cancelled = false;
     setLoading(true);
     const q = query.toLowerCase();
 
@@ -166,33 +195,43 @@ function GlobalSearchModal({ user, onClose, onNavigate }) {
       ? [api.getMothers(), Promise.resolve([]), api.getDoctors(), api.getMidwives()]
       : [api.doctorPatients(user?.doctor_id), api.doctorAppointments(user?.doctor_id)];
 
-    Promise.all(tasks).then(([mothers, appointments, doctors = [], midwives = []]) => {
-      setResults({
-        mothers: mothers.filter(m =>
-          (m.name || '').toLowerCase().includes(q) ||
-          (m.phone || '').includes(q) ||
-          (m.address || '').toLowerCase().includes(q) ||
-          (m.email || '').toLowerCase().includes(q)
-        ).slice(0, 5),
-        appointments: appointments.filter(a =>
-          (a.motherName || '').toLowerCase().includes(q) ||
-          (a.doctorName || '').toLowerCase().includes(q) ||
-          (a.reason || '').toLowerCase().includes(q)
-        ).slice(0, 4),
-        doctors: doctors.filter(d =>
-          (d.name || '').toLowerCase().includes(q) ||
-          (d.specialization || '').toLowerCase().includes(q) ||
-          (d.email || '').toLowerCase().includes(q)
-        ).slice(0, 3),
-        midwives: midwives.filter(w =>
-          (w.name || '').toLowerCase().includes(q) ||
-          (w.area || '').toLowerCase().includes(q)
-        ).slice(0, 3),
+    Promise.all(tasks)
+      .then(([mothers, appointments, doctors = [], midwives = []]) => {
+        if (cancelled) return;
+        setResults({
+          mothers: (Array.isArray(mothers) ? mothers : []).filter(m =>
+            (m.name || '').toLowerCase().includes(q) ||
+            (m.phone || '').includes(q) ||
+            (m.address || '').toLowerCase().includes(q) ||
+            (m.email || '').toLowerCase().includes(q)
+          ).slice(0, 5),
+          appointments: (Array.isArray(appointments) ? appointments : []).filter(a =>
+            (a.motherName || '').toLowerCase().includes(q) ||
+            (a.doctorName || '').toLowerCase().includes(q) ||
+            (a.reason || '').toLowerCase().includes(q)
+          ).slice(0, 4),
+          doctors: (Array.isArray(doctors) ? doctors : []).filter(d =>
+            (d.name || '').toLowerCase().includes(q) ||
+            (d.specialization || '').toLowerCase().includes(q) ||
+            (d.email || '').toLowerCase().includes(q)
+          ).slice(0, 3),
+          midwives: (Array.isArray(midwives) ? midwives : []).filter(w =>
+            (w.name || '').toLowerCase().includes(q) ||
+            (w.area || '').toLowerCase().includes(q)
+          ).slice(0, 3),
+        });
+        setActiveIdx(0);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setResults({ mothers: [], doctors: [], midwives: [], appointments: [] });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
-      setLoading(false);
-      setActiveIdx(0);
-    });
-  }, [query, isAdmin]);
+    return () => { cancelled = true; };
+  }, [query, isAdmin, user?.doctor_id]);
 
   // Flatten results for keyboard nav
   const allResults = [
@@ -454,9 +493,11 @@ function Topbar({
 
   useEffect(() => {
     if (bellOpen) {
-      api.getNotifications().then((list) => {
-        setPreviewNotifs(Array.isArray(list) ? list.slice(0, 5) : []);
-      });
+      api.getNotifications()
+        .then((list) => {
+          setPreviewNotifs(Array.isArray(list) ? list.slice(0, 5) : []);
+        })
+        .catch(() => setPreviewNotifs([]));
     }
   }, [bellOpen]);
 
@@ -811,11 +852,20 @@ function Sidebar({ user, page, setPage, onLogout, highRiskCount, pendingAppCount
 function AdminDashboard({ setPage, setSelectedMother }) {
   const refreshKey = React.useContext(RefreshContext);
   const [stats, setStats] = useState(null);
+  const [loadError, setLoadError] = useState('');
+
+  const loadStats = useCallback(() => {
+    setLoadError('');
+    api.adminStats()
+      .then(setStats)
+      .catch((err) => setLoadError(err?.message || 'Failed to load dashboard statistics.'));
+  }, []);
 
   useEffect(() => {
-    api.adminStats().then(setStats);
-  }, [refreshKey]);
+    loadStats();
+  }, [loadStats, refreshKey]);
 
+  if (loadError && !stats) return <ErrorState message={loadError} onRetry={loadStats} />;
   if (!stats) return <LoadingSpinner />;
 
   return (
@@ -916,14 +966,18 @@ function AdminDashboard({ setPage, setSelectedMother }) {
    NEW OPTION: HIGH-RISK MOTHER RADAR (Triage & Emergency Alert Center)
    ═══════════════════════════════════════════════════════════════════════════ */
 function HighRiskRadar({ setPage, setSelectedMother, onBack, isAdmin, user }) {
+  const toast = useToast();
   const refreshKey = React.useContext(RefreshContext);
   const [mothers, setMothers] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [alertSentId, setAlertSentId] = useState(null);
+  const [sendingAlertId, setSendingAlertId] = useState(null);
   const hasLoadedRef = useRef(false);
 
-  useEffect(() => {
+  const loadRadar = useCallback(() => {
     if (!hasLoadedRef.current) setLoading(true);
+    setLoadError('');
     const fetchPromise = isAdmin
       ? api.getMothers()
       : api.doctorPatients(user?.doctor_id);
@@ -937,24 +991,37 @@ function HighRiskRadar({ setPage, setSelectedMother, onBack, isAdmin, user }) {
         );
         setMothers(highRisk);
       })
-      .catch(() => {
+      .catch((err) => {
+        setLoadError(err?.message || 'Unable to load high-risk surveillance data.');
         if (!hasLoadedRef.current) setMothers([]);
       })
       .finally(() => {
         hasLoadedRef.current = true;
         setLoading(false);
       });
-  }, [isAdmin, user?.doctor_id, refreshKey]);
+  }, [isAdmin, user?.doctor_id]);
+
+  useEffect(() => {
+    loadRadar();
+  }, [loadRadar, refreshKey]);
 
   const triggerUrgentAlert = async (m) => {
-    await api.sendNotification({
-      motherId: m.motherId,
-      title: `URGENT CLINICAL ALERT: ${m.name}`,
-      message: `Immediate blood pressure and fetal well-being evaluation requested for ${m.name}. PHM ${m.midwifeName || 'Assigned Nurse'} notified.`,
-      type: 'Urgent Alert',
-    });
-    setAlertSentId(m.motherId);
-    setTimeout(() => setAlertSentId(null), 3000);
+    setSendingAlertId(m.motherId);
+    try {
+      await api.sendNotification({
+        motherId: m.motherId,
+        title: `URGENT CLINICAL ALERT: ${m.name}`,
+        message: `Immediate blood pressure and fetal well-being evaluation requested for ${m.name}. PHM ${m.midwifeName || 'Assigned Nurse'} notified.`,
+        type: 'Urgent Alert',
+      });
+      toast.success('Urgent Alert Dispatched', `Notification sent for ${m.name}.`);
+      setAlertSentId(m.motherId);
+      setTimeout(() => setAlertSentId(null), 3000);
+    } catch (err) {
+      toast.error('Alert Failed', err?.message || 'Could not dispatch urgent clinical alert.');
+    } finally {
+      setSendingAlertId(null);
+    }
   };
 
   return (
@@ -971,6 +1038,8 @@ function HighRiskRadar({ setPage, setSelectedMother, onBack, isAdmin, user }) {
 
       {loading ? (
         <LoadingSpinner />
+      ) : loadError ? (
+        <ErrorState message={loadError} onRetry={loadRadar} />
       ) : mothers.length === 0 ? (
         <div className="card-modern">
           <div className="empty-state-box">
@@ -1020,10 +1089,14 @@ function HighRiskRadar({ setPage, setSelectedMother, onBack, isAdmin, user }) {
                 <button
                   className="btn-primary btn-sm"
                   onClick={() => triggerUrgentAlert(m)}
-                  disabled={alertSentId === m.motherId}
+                  disabled={alertSentId === m.motherId || sendingAlertId === m.motherId}
                 >
                   <Send size={14} />
-                  {alertSentId === m.motherId ? 'Alert Dispatched!' : 'Send Urgent Alert'}
+                  {sendingAlertId === m.motherId
+                    ? 'Sending...'
+                    : alertSentId === m.motherId
+                      ? 'Alert Dispatched!'
+                      : 'Send Urgent Alert'}
                 </button>
               </div>
             </div>
@@ -1043,8 +1116,11 @@ function AdminMothers({ setPage, setSelectedMother, onOpenNewMother, onBack, isA
   const [data, setData] = useState([]);
   const [midwives, setMidwives] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [assignModal, setAssignModal] = useState(null); // mother object
   const [selectedMidwifeId, setSelectedMidwifeId] = useState('');
+  const [assignError, setAssignError] = useState('');
+  const [assigning, setAssigning] = useState(false);
   const [statusFilter, setStatusFilter] = useState('All');
   const [localSearch, setLocalSearch] = useState('');
   const [viewMother, setViewMother] = useState(null);
@@ -1053,13 +1129,15 @@ function AdminMothers({ setPage, setSelectedMother, onOpenNewMother, onBack, isA
 
   const load = useCallback(() => {
     if (!hasLoadedRef.current) setLoading(true);
+    setLoadError('');
     if (isAdmin) {
       Promise.all([api.getMothers(), api.getMidwives()])
         .then(([mList, midList]) => {
           setData(Array.isArray(mList) ? mList : []);
           setMidwives(Array.isArray(midList) ? midList : []);
         })
-        .catch(() => {
+        .catch((err) => {
+          setLoadError(err?.message || 'Unable to load mothers directory.');
           if (!hasLoadedRef.current) {
             setData([]);
             setMidwives([]);
@@ -1074,7 +1152,8 @@ function AdminMothers({ setPage, setSelectedMother, onOpenNewMother, onBack, isA
         .then((mList) => {
           setData(Array.isArray(mList) ? mList : []);
         })
-        .catch(() => {
+        .catch((err) => {
+          setLoadError(err?.message || 'Unable to load assigned patients.');
           if (!hasLoadedRef.current) setData([]);
         })
         .finally(() => {
@@ -1089,11 +1168,22 @@ function AdminMothers({ setPage, setSelectedMother, onOpenNewMother, onBack, isA
   }, [load, refreshKey]);
 
   const handleAssignSave = async () => {
-    if (!selectedMidwifeId) return;
-    await api.assignMidwife(assignModal.motherId, Number(selectedMidwifeId));
-    toast.success('Midwife Assigned', `Public Health Midwife assigned to ${assignModal.name}.`);
-    setAssignModal(null);
-    load();
+    if (!selectedMidwifeId) {
+      setAssignError('Please select a Public Health Midwife.');
+      return;
+    }
+    setAssignError('');
+    setAssigning(true);
+    try {
+      await api.assignMidwife(assignModal.motherId, Number(selectedMidwifeId));
+      toast.success('Midwife Assigned', `Public Health Midwife assigned to ${assignModal.name}.`);
+      setAssignModal(null);
+      load();
+    } catch (e) {
+      toast.error('Assignment Failed', e?.message || 'Unable to assign midwife.');
+    } finally {
+      setAssigning(false);
+    }
   };
 
   const handleDeleteMother = async () => {
@@ -1140,6 +1230,8 @@ function AdminMothers({ setPage, setSelectedMother, onOpenNewMother, onBack, isA
 
       {loading ? (
         <LoadingSpinner />
+      ) : loadError && data.length === 0 ? (
+        <ErrorState message={loadError} onRetry={load} />
       ) : (
         <div className="card-modern">
           <div className="table-toolbar">
@@ -1258,19 +1350,22 @@ function AdminMothers({ setPage, setSelectedMother, onOpenNewMother, onBack, isA
       {assignModal && (
         <Modal
           title={`Assign Public Health Midwife to ${assignModal.name}`}
-          onClose={() => setAssignModal(null)}
+          onClose={() => { setAssignModal(null); setAssignError(''); }}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setAssignModal(null)}>Cancel</button>
-              <button className="btn-primary" onClick={handleAssignSave}>Confirm Assignment</button>
+              <button className="btn-secondary" onClick={() => { setAssignModal(null); setAssignError(''); }}>Cancel</button>
+              <button className="btn-primary" onClick={handleAssignSave} disabled={assigning}>
+                {assigning ? 'Assigning...' : 'Confirm Assignment'}
+              </button>
             </>
           }
         >
           <div className="form-group">
-            <label>Select Field Public Health Midwife (PHM)</label>
+            <label>Select Field Public Health Midwife (PHM) *</label>
             <select
               value={selectedMidwifeId}
-              onChange={(e) => setSelectedMidwifeId(e.target.value)}
+              className={assignError ? 'input-error' : ''}
+              onChange={(e) => { setSelectedMidwifeId(e.target.value); setAssignError(''); }}
             >
               <option value="">Select a midwife...</option>
               {midwives.map((mid) => (
@@ -1279,6 +1374,7 @@ function AdminMothers({ setPage, setSelectedMother, onOpenNewMother, onBack, isA
                 </option>
               ))}
             </select>
+            {assignError && <span className="field-error">{assignError}</span>}
           </div>
         </Modal>
       )}
@@ -1323,14 +1419,20 @@ function AdminMothers({ setPage, setSelectedMother, onOpenNewMother, onBack, isA
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
                     if (!file) return;
+                    const fileErr = validateImageFile(file);
+                    if (fileErr) {
+                      toast.error('Invalid Image', fileErr);
+                      e.target.value = '';
+                      return;
+                    }
                     try {
                       const dataUrl = await readImageAsDataUrl(file);
                       await api.updateMotherPhoto(viewMother.motherId, dataUrl);
                       setViewMother((prev) => prev ? { ...prev, photoUrl: dataUrl } : prev);
                       setData((prev) => prev.map((m) => m.motherId === viewMother.motherId ? { ...m, photoUrl: dataUrl } : m));
                       toast.success('Photo Updated', `Profile photo saved to database for ${viewMother.name}.`);
-                    } catch {
-                      toast.error('Upload Failed', 'Could not save profile photo to database.');
+                    } catch (err) {
+                      toast.error('Upload Failed', err?.message || 'Could not save profile photo to database.');
                     }
                   }}
                 />
@@ -1434,26 +1536,34 @@ function CrudPage({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, co
   const refreshKey = React.useContext(RefreshContext);
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [modal, setModal] = useState(null); // null | 'add' | item
   const [viewItem, setViewItem] = useState(null); // null | item
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [resetPasswordItem, setResetPasswordItem] = useState(null);
   const [resetPasswordForm, setResetPasswordForm] = useState({ password: '', confirmPassword: '' });
+  const [resetPasswordErrors, setResetPasswordErrors] = useState({});
   const [resettingPassword, setResettingPassword] = useState(false);
   const [form, setForm] = useState({});
+  const [formErrors, setFormErrors] = useState({});
+  const [saving, setSaving] = useState(false);
   const hasLoadedRef = useRef(false);
 
   const load = useCallback(() => {
     if (!hasLoadedRef.current) setLoading(true);
-    fetchFn().then((d) => {
-      setData(d);
-      hasLoadedRef.current = true;
-      setLoading(false);
-    }).catch(() => {
-      hasLoadedRef.current = true;
-      setLoading(false);
-    });
-  }, [fetchFn]);
+    setLoadError('');
+    fetchFn()
+      .then((d) => {
+        setData(Array.isArray(d) ? d : []);
+        hasLoadedRef.current = true;
+        setLoading(false);
+      })
+      .catch((err) => {
+        setLoadError(err?.message || `Unable to load ${title.toLowerCase()}.`);
+        hasLoadedRef.current = true;
+        setLoading(false);
+      });
+  }, [fetchFn, title]);
 
   useEffect(() => {
     load();
@@ -1461,29 +1571,53 @@ function CrudPage({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, co
 
   const openAdd = () => {
     setForm({});
+    setFormErrors({});
     setModal('add');
   };
   const openEdit = (item) => {
     if (!allowEdit) return;
-    setForm({ ...item, password: '' });
+    setForm({ ...item, password: '', confirmPassword: '' });
+    setFormErrors({});
     setModal(item);
   };
   const close = () => {
     setModal(null);
     setForm({});
+    setFormErrors({});
   };
 
   const save = async () => {
-    if (modal === 'add') {
-      await createFn(form);
-      toast.success(`${title.slice(0, -1)} Registered`, `New ${title.slice(0, -1).toLowerCase()} added successfully.`);
-    } else {
-      if (!allowEdit) return;
-      await updateFn(modal[idKey], form);
-      toast.success('Profile Updated', `${title.slice(0, -1)} profile updated successfully.`);
+    const isMidwife = idKey === 'midwifeId';
+    const errs = validateStaffForm(form, isMidwife, modal === 'add');
+    if (Object.keys(errs).length > 0) {
+      setFormErrors(errs);
+      return;
     }
-    close();
-    load();
+    setFormErrors({});
+    setSaving(true);
+    try {
+      const { confirmPassword: _confirmPassword, ...restForm } = form;
+      const payload = {
+        ...restForm,
+        name: form.name.trim(),
+        email: form.email.trim(),
+        phone: form.phone.trim(),
+      };
+      if (modal === 'add') {
+        await createFn(payload);
+        toast.success(`${title.slice(0, -1)} Registered`, `New ${title.slice(0, -1).toLowerCase()} added successfully.`);
+      } else {
+        if (!allowEdit) return;
+        await updateFn(modal[idKey], payload);
+        toast.success('Profile Updated', `${title.slice(0, -1)} profile updated successfully.`);
+      }
+      close();
+      load();
+    } catch (err) {
+      toast.error('Save Failed', err?.message || `Unable to save ${title.slice(0, -1).toLowerCase()}.`);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const remove = (id) => {
@@ -1492,28 +1626,37 @@ function CrudPage({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, co
 
   const confirmRemove = async () => {
     if (!confirmDeleteId) return;
-    await deleteFn(confirmDeleteId);
-    toast.info(`${title.slice(0, -1)} Removed`, `The ${title.slice(0, -1).toLowerCase()} profile has been removed.`);
-    setConfirmDeleteId(null);
-    load();
+    try {
+      await deleteFn(confirmDeleteId);
+      toast.info(`${title.slice(0, -1)} Removed`, `The ${title.slice(0, -1).toLowerCase()} profile has been removed.`);
+      setConfirmDeleteId(null);
+      load();
+    } catch (err) {
+      toast.error('Delete Failed', err?.message || `Unable to remove ${title.slice(0, -1).toLowerCase()}.`);
+    }
   };
 
   const openResetPassword = (item) => {
     setResetPasswordItem(item);
     setResetPasswordForm({ password: '', confirmPassword: '' });
+    setResetPasswordErrors({});
   };
 
   const handleResetPassword = async () => {
     if (!resetPasswordItem) return;
     const pwd = resetPasswordForm.password.trim();
+    const errs = {};
     if (pwd.length < 6) {
-      toast.error('Invalid Password', 'Password must be at least 6 characters.');
-      return;
+      errs.password = 'Password must be at least 6 characters.';
     }
     if (pwd !== resetPasswordForm.confirmPassword.trim()) {
-      toast.error('Password Mismatch', 'New password and confirmation do not match.');
+      errs.confirmPassword = 'Passwords do not match.';
+    }
+    if (Object.keys(errs).length > 0) {
+      setResetPasswordErrors(errs);
       return;
     }
+    setResetPasswordErrors({});
     setResettingPassword(true);
     try {
       await updateFn(resetPasswordItem[idKey], { ...resetPasswordItem, password: pwd });
@@ -1549,6 +1692,8 @@ function CrudPage({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, co
 
       {loading ? (
         <LoadingSpinner />
+      ) : loadError && data.length === 0 ? (
+        <ErrorState message={loadError} onRetry={load} />
       ) : (
         <div className="card-modern">
           <div className="table-responsive">
@@ -1637,6 +1782,12 @@ function CrudPage({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, co
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
+                      const fileErr = validateImageFile(file);
+                      if (fileErr) {
+                        toast.error('Invalid Image', fileErr);
+                        e.target.value = '';
+                        return;
+                      }
                       try {
                         const dataUrl = await readImageAsDataUrl(file);
                         const photoField = idKey === 'midwifeId' ? 'profileImage' : 'photoUrl';
@@ -1645,8 +1796,8 @@ function CrudPage({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, co
                         setViewItem((prev) => prev ? { ...prev, [photoField]: dataUrl } : prev);
                         setData((prev) => prev.map((it) => it[idKey] === viewItem[idKey] ? { ...it, [photoField]: dataUrl } : it));
                         toast.success('Photo Updated', `Profile photo saved to database for ${viewItem.name}.`);
-                      } catch {
-                        toast.error('Upload Failed', 'Could not save profile photo to database.');
+                      } catch (err) {
+                        toast.error('Upload Failed', err?.message || 'Could not save profile photo to database.');
                       }
                     }}
                   />
@@ -1727,8 +1878,8 @@ function CrudPage({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, co
           footer={
             <>
               <button className="btn-secondary" onClick={close}>Cancel</button>
-              <button className="btn-primary" onClick={save}>
-                {modal === 'add' ? 'Save & Register' : 'Save Changes'}
+              <button className="btn-primary" onClick={save} disabled={saving}>
+                {saving ? 'Saving...' : modal === 'add' ? 'Save & Register' : 'Save Changes'}
               </button>
             </>
           }
@@ -1740,8 +1891,20 @@ function CrudPage({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, co
                 type={f.type || 'text'}
                 value={form[f.key] || ''}
                 placeholder={f.placeholder || ''}
-                onChange={(e) => setForm((p) => ({ ...p, [f.key]: e.target.value }))}
+                className={formErrors[f.key] ? 'input-error' : ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setForm((p) => ({ ...p, [f.key]: val }));
+                  if (formErrors[f.key]) {
+                    setFormErrors((prev) => {
+                      const next = { ...prev };
+                      delete next[f.key];
+                      return next;
+                    });
+                  }
+                }}
               />
+              {formErrors[f.key] && <span className="field-error">{formErrors[f.key]}</span>}
             </div>
           ))}
         </Modal>
@@ -1770,22 +1933,32 @@ function CrudPage({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, co
           }
         >
           <div className="form-group">
-            <label>New Password</label>
+            <label>New Password *</label>
             <input
               type="password"
               value={resetPasswordForm.password}
-              onChange={(e) => setResetPasswordForm((p) => ({ ...p, password: e.target.value }))}
+              className={resetPasswordErrors.password ? 'input-error' : ''}
+              onChange={(e) => {
+                setResetPasswordForm((p) => ({ ...p, password: e.target.value }));
+                setResetPasswordErrors((p) => ({ ...p, password: '' }));
+              }}
               placeholder="Minimum 6 characters"
             />
+            {resetPasswordErrors.password && <span className="field-error">{resetPasswordErrors.password}</span>}
           </div>
           <div className="form-group">
-            <label>Confirm New Password</label>
+            <label>Confirm New Password *</label>
             <input
               type="password"
               value={resetPasswordForm.confirmPassword}
-              onChange={(e) => setResetPasswordForm((p) => ({ ...p, confirmPassword: e.target.value }))}
+              className={resetPasswordErrors.confirmPassword ? 'input-error' : ''}
+              onChange={(e) => {
+                setResetPasswordForm((p) => ({ ...p, confirmPassword: e.target.value }));
+                setResetPasswordErrors((p) => ({ ...p, confirmPassword: '' }));
+              }}
               placeholder="Re-enter new password"
             />
+            {resetPasswordErrors.confirmPassword && <span className="field-error">{resetPasswordErrors.confirmPassword}</span>}
           </div>
         </Modal>
       )}
@@ -1801,25 +1974,33 @@ function AppointmentsView({ isAdmin, user, setPage, setSelectedMother, setSelect
   const refreshKey = React.useContext(RefreshContext);
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [newAppModal, setNewAppModal] = useState(false);
   const [mothers, setMothers] = useState([]);
   const [doctors, setDoctors] = useState([]);
   const [appForm, setAppForm] = useState({ motherId: '', doctorId: '', appointmentDate: '', appointmentTime: '', reason: '' });
+  const [appErrors, setAppErrors] = useState({});
+  const [creatingApp, setCreatingApp] = useState(false);
+  const [updatingStatusId, setUpdatingStatusId] = useState(null);
   const [statusFilter, setStatusFilter] = useState('All');
   const [localSearch, setLocalSearch] = useState('');
   const hasLoadedRef = useRef(false);
 
   const load = useCallback(() => {
     if (!hasLoadedRef.current) setLoading(true);
+    setLoadError('');
     const fetcher = isAdmin ? api.getAdminAppointments : () => api.doctorAppointments(user.doctor_id);
-    fetcher().then((d) => {
-      setData(d);
-      hasLoadedRef.current = true;
-      setLoading(false);
-    }).catch(() => {
-      hasLoadedRef.current = true;
-      setLoading(false);
-    });
+    fetcher()
+      .then((d) => {
+        setData(Array.isArray(d) ? d : []);
+        hasLoadedRef.current = true;
+        setLoading(false);
+      })
+      .catch((err) => {
+        setLoadError(err?.message || 'Unable to load appointments.');
+        hasLoadedRef.current = true;
+        setLoading(false);
+      });
   }, [isAdmin, user]);
 
   useEffect(() => {
@@ -1828,31 +2009,65 @@ function AppointmentsView({ isAdmin, user, setPage, setSelectedMother, setSelect
 
   useEffect(() => {
     if (isAdmin && newAppModal) {
-      Promise.all([api.getMothers(), api.getDoctors()]).then(([mList, dList]) => {
-        setMothers(mList);
-        setDoctors(dList);
-      });
+      Promise.all([api.getMothers(), api.getDoctors()])
+        .then(([mList, dList]) => {
+          setMothers(Array.isArray(mList) ? mList : []);
+          setDoctors(Array.isArray(dList) ? dList : []);
+        })
+        .catch((err) => {
+          toast.error('Load Failed', err?.message || 'Could not load mothers or doctors list.');
+        });
     }
-  }, [isAdmin, newAppModal]);
+  }, [isAdmin, newAppModal, toast]);
 
   const updateStatus = async (id, status) => {
-    const updater = isAdmin ? api.updateAdminAppointmentStatus : api.updateAppointmentStatus;
-    await updater(id, status);
-    toast.success(`Appointment ${status}`, `Clinical appointment status updated to ${status}.`);
-    load();
+    setUpdatingStatusId(id);
+    try {
+      const updater = isAdmin ? api.updateAdminAppointmentStatus : api.updateAppointmentStatus;
+      await updater(id, status);
+      toast.success(`Appointment ${status}`, `Clinical appointment status updated to ${status}.`);
+      load();
+    } catch (err) {
+      toast.error('Update Failed', err?.message || 'Unable to update appointment status.');
+    } finally {
+      setUpdatingStatusId(null);
+    }
   };
 
   const handleCreateAppointment = async () => {
     if (!isAdmin) return;
-    if (!appForm.motherId || !appForm.doctorId || !appForm.appointmentDate) {
-      toast.warning('Missing Details', 'Please select a mother, doctor, and date.');
+    const errs = {};
+    if (!appForm.motherId) errs.motherId = 'Please select a patient (mother).';
+    if (!appForm.doctorId) errs.doctorId = 'Please select a consultant doctor.';
+    if (!appForm.appointmentDate) {
+      errs.appointmentDate = 'Appointment date is required.';
+    } else if (!isTodayOrFutureDate(appForm.appointmentDate)) {
+      errs.appointmentDate = 'Appointment date cannot be in the past.';
+    }
+    if (!appForm.appointmentTime) errs.appointmentTime = 'Appointment time is required.';
+    if (!appForm.reason || !appForm.reason.trim()) {
+      errs.reason = 'Clinical reason is required.';
+    } else if (appForm.reason.trim().length < 3) {
+      errs.reason = 'Reason must be at least 3 characters.';
+    }
+
+    if (Object.keys(errs).length > 0) {
+      setAppErrors(errs);
       return;
     }
-    await api.createAppointment(appForm);
-    toast.success('Appointment Scheduled', 'New clinical appointment added to the schedule.');
-    setNewAppModal(false);
-    setAppForm({ motherId: '', doctorId: '', appointmentDate: '', appointmentTime: '', reason: '' });
-    load();
+    setAppErrors({});
+    setCreatingApp(true);
+    try {
+      await api.createAppointment({ ...appForm, reason: appForm.reason.trim() });
+      toast.success('Appointment Scheduled', 'New clinical appointment added to the schedule.');
+      setNewAppModal(false);
+      setAppForm({ motherId: '', doctorId: '', appointmentDate: '', appointmentTime: '', reason: '' });
+      load();
+    } catch (err) {
+      toast.error('Scheduling Failed', err?.message || 'Unable to schedule appointment.');
+    } finally {
+      setCreatingApp(false);
+    }
   };
 
   const q = (localSearch || searchQuery || '').toLowerCase();
@@ -1888,6 +2103,8 @@ function AppointmentsView({ isAdmin, user, setPage, setSelectedMother, setSelect
 
       {loading ? (
         <LoadingSpinner />
+      ) : loadError && data.length === 0 ? (
+        <ErrorState message={loadError} onRetry={load} />
       ) : (
         <div className="card-modern">
           <div className="table-toolbar">
@@ -1951,6 +2168,7 @@ function AppointmentsView({ isAdmin, user, setPage, setSelectedMother, setSelect
                           <button
                             className="btn-primary btn-sm"
                             style={{ background: 'var(--grad-emerald)' }}
+                            disabled={updatingStatusId === a.appointmentId}
                             onClick={() => updateStatus(a.appointmentId, 'Confirmed')}
                           >
                             <Check size={14} /> Approve
@@ -1971,6 +2189,7 @@ function AppointmentsView({ isAdmin, user, setPage, setSelectedMother, setSelect
                           <button
                             className="btn-secondary btn-sm"
                             style={{ color: 'var(--rose-600)' }}
+                            disabled={updatingStatusId === a.appointmentId}
                             onClick={() => updateStatus(a.appointmentId, 'Cancelled')}
                           >
                             <X size={14} /> Cancel
@@ -1990,63 +2209,75 @@ function AppointmentsView({ isAdmin, user, setPage, setSelectedMother, setSelect
       {isAdmin && newAppModal && (
         <Modal
           title="Schedule New Clinical Appointment"
-          onClose={() => setNewAppModal(false)}
+          onClose={() => { setNewAppModal(false); setAppErrors({}); }}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setNewAppModal(false)}>Cancel</button>
-              <button className="btn-primary" onClick={handleCreateAppointment}>Create Appointment</button>
+              <button className="btn-secondary" onClick={() => { setNewAppModal(false); setAppErrors({}); }}>Cancel</button>
+              <button className="btn-primary" onClick={handleCreateAppointment} disabled={creatingApp}>
+                {creatingApp ? 'Scheduling...' : 'Create Appointment'}
+              </button>
             </>
           }
         >
           <div className="form-group">
-            <label>Patient (Mother)</label>
+            <label>Patient (Mother) *</label>
             <select
               value={appForm.motherId}
-              onChange={(e) => setAppForm((p) => ({ ...p, motherId: e.target.value }))}
+              className={appErrors.motherId ? 'input-error' : ''}
+              onChange={(e) => { setAppForm((p) => ({ ...p, motherId: e.target.value })); setAppErrors((p) => ({ ...p, motherId: '' })); }}
             >
               <option value="">Select a patient...</option>
               {mothers.map((m) => (
                 <option key={m.motherId} value={m.motherId}>{m.name} — {m.phone}</option>
               ))}
             </select>
+            {appErrors.motherId && <span className="field-error">{appErrors.motherId}</span>}
           </div>
           <div className="form-group">
-            <label>Consultant Doctor</label>
+            <label>Consultant Doctor *</label>
             <select
               value={appForm.doctorId}
-              onChange={(e) => setAppForm((p) => ({ ...p, doctorId: e.target.value }))}
+              className={appErrors.doctorId ? 'input-error' : ''}
+              onChange={(e) => { setAppForm((p) => ({ ...p, doctorId: e.target.value })); setAppErrors((p) => ({ ...p, doctorId: '' })); }}
             >
               <option value="">Select a doctor...</option>
               {doctors.map((d) => (
                 <option key={d.doctorId} value={d.doctorId}>{d.name} — {d.specialization}</option>
               ))}
             </select>
+            {appErrors.doctorId && <span className="field-error">{appErrors.doctorId}</span>}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
             <div className="form-group">
-              <label>Appointment Date</label>
+              <label>Appointment Date *</label>
               <input
                 type="date"
                 value={appForm.appointmentDate}
-                onChange={(e) => setAppForm((p) => ({ ...p, appointmentDate: e.target.value }))}
+                className={appErrors.appointmentDate ? 'input-error' : ''}
+                onChange={(e) => { setAppForm((p) => ({ ...p, appointmentDate: e.target.value })); setAppErrors((p) => ({ ...p, appointmentDate: '' })); }}
               />
+              {appErrors.appointmentDate && <span className="field-error">{appErrors.appointmentDate}</span>}
             </div>
             <div className="form-group">
-              <label>Appointment Time</label>
+              <label>Appointment Time *</label>
               <input
                 type="time"
                 value={appForm.appointmentTime}
-                onChange={(e) => setAppForm((p) => ({ ...p, appointmentTime: e.target.value }))}
+                className={appErrors.appointmentTime ? 'input-error' : ''}
+                onChange={(e) => { setAppForm((p) => ({ ...p, appointmentTime: e.target.value })); setAppErrors((p) => ({ ...p, appointmentTime: '' })); }}
               />
+              {appErrors.appointmentTime && <span className="field-error">{appErrors.appointmentTime}</span>}
             </div>
           </div>
           <div className="form-group">
-            <label>Clinical Reason / Purpose</label>
+            <label>Clinical Reason / Purpose *</label>
             <input
               value={appForm.reason}
-              onChange={(e) => setAppForm((p) => ({ ...p, reason: e.target.value }))}
+              className={appErrors.reason ? 'input-error' : ''}
+              onChange={(e) => { setAppForm((p) => ({ ...p, reason: e.target.value })); setAppErrors((p) => ({ ...p, reason: '' })); }}
               placeholder="e.g. Routine 28-week prenatal check"
             />
+            {appErrors.reason && <span className="field-error">{appErrors.reason}</span>}
           </div>
         </Modal>
       )}
@@ -2061,6 +2292,7 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
   const toast = useToast();
   const refreshKey = React.useContext(RefreshContext);
   const [d, setD] = useState(null);
+  const [loadError, setLoadError] = useState('');
   const [vitalsModal, setVitalsModal] = useState(false);
   const [vitalsForm, setVitalsForm] = useState({
     weight: '',
@@ -2069,6 +2301,7 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
     waterIntake: '',
     notes: '',
   });
+  const [vitalsErrors, setVitalsErrors] = useState({});
   const [savingVitals, setSavingVitals] = useState(false);
 
   const [vaccineModal, setVaccineModal] = useState(false);
@@ -2078,6 +2311,7 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
     nextDate: '',
     status: 'Scheduled',
   });
+  const [vaccineErrors, setVaccineErrors] = useState({});
   const [savingVaccine, setSavingVaccine] = useState(false);
 
   const [growthModal, setGrowthModal] = useState(false);
@@ -2087,16 +2321,22 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
     length: '',
     notes: '',
   });
+  const [growthErrors, setGrowthErrors] = useState({});
   const [savingGrowth, setSavingGrowth] = useState(false);
+  const [updatingRisk, setUpdatingRisk] = useState(false);
 
   const loadDossier = useCallback(() => {
-    api.patientDossier(motherId).then(setD);
+    setLoadError('');
+    api.patientDossier(motherId)
+      .then(setD)
+      .catch((err) => setLoadError(err?.message || 'Unable to load patient clinical dossier.'));
   }, [motherId]);
 
   useEffect(() => {
     loadDossier();
   }, [loadDossier, refreshKey]);
 
+  if (loadError && !d) return <ErrorState message={loadError} onRetry={loadDossier} />;
   if (!d) return <LoadingSpinner />;
 
   const m = d.mother;
@@ -2107,21 +2347,65 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
 
   const handleSaveVitals = async () => {
     if (isAdmin) return;
-    if (!vitalsForm.weight && !vitalsForm.bloodPressure) return;
+    const errs = {};
+    const weightVal = String(vitalsForm.weight || '').trim();
+    const bpVal = String(vitalsForm.bloodPressure || '').trim();
+
+    if (!weightVal && !bpVal) {
+      errs.weight = 'Enter maternal weight or blood pressure.';
+      errs.bloodPressure = 'Enter blood pressure or maternal weight.';
+    }
+    if (weightVal) {
+      const wNum = Number(weightVal);
+      if (Number.isNaN(wNum) || wNum < 25 || wNum > 200) {
+        errs.weight = 'Weight must be between 25 kg and 200 kg.';
+      }
+    }
+    if (bpVal && !isValidBloodPressure(bpVal)) {
+      errs.bloodPressure = 'Enter valid BP as systolic/diastolic (e.g. 120/80).';
+    }
+    if (Object.keys(errs).length > 0) {
+      setVitalsErrors(errs);
+      return;
+    }
+    setVitalsErrors({});
     setSavingVitals(true);
-    await api.addHealthRecord(motherId, vitalsForm);
-    setSavingVitals(false);
-    setVitalsModal(false);
-    setVitalsForm({ weight: '', bloodPressure: '', bloodSugar: '', waterIntake: '', notes: '' });
-    loadDossier();
+    try {
+      await api.addHealthRecord(motherId, {
+        ...vitalsForm,
+        weight: weightVal,
+        bloodPressure: bpVal,
+      });
+      toast.success('Vitals Recorded', 'Antenatal health record saved successfully.');
+      setVitalsModal(false);
+      setVitalsForm({ weight: '', bloodPressure: '', bloodSugar: '', waterIntake: '', notes: '' });
+      loadDossier();
+    } catch (e) {
+      toast.error('Save Failed', e?.message || 'Unable to save antenatal vitals.');
+    } finally {
+      setSavingVitals(false);
+    }
   };
 
   const handleSaveVaccination = async () => {
     if (isAdmin) return;
+    const errs = {};
     if (!vaccineForm.vaccineName.trim()) {
-      toast.error('Missing Vaccine Name', 'Please enter a vaccine name.');
+      errs.vaccineName = 'Vaccine name is required.';
+    } else if (vaccineForm.vaccineName.trim().length < 2) {
+      errs.vaccineName = 'Vaccine name must be at least 2 characters.';
+    }
+    if (!vaccineForm.vaccinationDate) {
+      errs.vaccinationDate = 'Vaccination date is required.';
+    }
+    if (vaccineForm.nextDate && vaccineForm.vaccinationDate && vaccineForm.nextDate < vaccineForm.vaccinationDate) {
+      errs.nextDate = 'Next dose date cannot be earlier than the administered date.';
+    }
+    if (Object.keys(errs).length > 0) {
+      setVaccineErrors(errs);
       return;
     }
+    setVaccineErrors({});
     setSavingVaccine(true);
     try {
       await api.addVaccination({
@@ -2131,7 +2415,7 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
         nextDate: vaccineForm.nextDate || null,
         status: vaccineForm.status || 'Scheduled',
       });
-      toast.success('Vaccination Saved', `${vaccineForm.vaccineName} has been added and mother notified.`);
+      toast.success('Vaccination Saved', `${vaccineForm.vaccineName.trim()} has been added and mother notified.`);
       setVaccineModal(false);
       setVaccineForm({
         vaccineName: '',
@@ -2154,20 +2438,35 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
       toast.error('No Active Pregnancy', 'This mother does not have an active pregnancy record.');
       return;
     }
-    if (!growthForm.week || !growthForm.weight) {
-      toast.error('Missing Fields', 'Please enter gestation week and estimated fetal weight.');
+    const errs = {};
+    const wk = Number(growthForm.week);
+    const wt = Number(growthForm.weight);
+    const len = growthForm.length !== '' ? Number(growthForm.length) : null;
+
+    if (!growthForm.week || !Number.isInteger(wk) || wk < 1 || wk > 42) {
+      errs.week = 'Week must be between 1 and 42.';
+    }
+    if (!growthForm.weight || Number.isNaN(wt) || wt <= 0 || wt > 6000) {
+      errs.weight = 'Weight must be between 1 g and 6000 g.';
+    }
+    if (len !== null && (Number.isNaN(len) || len <= 0 || len > 70)) {
+      errs.length = 'Length must be between 1 cm and 70 cm.';
+    }
+    if (Object.keys(errs).length > 0) {
+      setGrowthErrors(errs);
       return;
     }
+    setGrowthErrors({});
     setSavingGrowth(true);
     try {
       await api.addBabyGrowth({
         pregnancyId: Number(pregnancyId),
-        week: Number(growthForm.week),
-        weight: Number(growthForm.weight),
-        length: growthForm.length ? Number(growthForm.length) : 0,
-        notes: growthForm.notes || '',
+        week: wk,
+        weight: wt,
+        length: len ?? 0,
+        notes: (growthForm.notes || '').trim(),
       });
-      toast.success('Baby Growth Recorded', `Week ${growthForm.week} milestone saved.`);
+      toast.success('Baby Growth Recorded', `Week ${wk} milestone saved.`);
       setGrowthModal(false);
       setGrowthForm({ week: '', weight: '', length: '', notes: '' });
       loadDossier();
@@ -2180,6 +2479,25 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
 
   const printChart = () => {
     window.print();
+  };
+
+  const handleRiskStatusChange = async (newStatus) => {
+    const currentStatus = d.pregnancy?.status || m.pregnancyStatus || 'Active';
+    if (!newStatus || newStatus === currentStatus) return;
+    setUpdatingRisk(true);
+    try {
+      if (isAdmin) {
+        await api.updateMother(motherId, { ...m, pregnancyStatus: newStatus });
+      } else {
+        await api.updatePatientRiskStatus(motherId, newStatus);
+      }
+      toast.success('Risk Status Updated', `${m.name}'s pregnancy status updated to ${newStatus}.`);
+      loadDossier();
+    } catch (e) {
+      toast.error('Update Failed', e?.message || 'Unable to update pregnancy risk status.');
+    } finally {
+      setUpdatingRisk(false);
+    }
   };
 
   return (
@@ -2258,8 +2576,31 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
                 <strong>{m.midwifeName || 'Kumari Perera'}</strong>
               </div>
               <div>
-                <span style={{ color: 'var(--slate-500)', display: 'block', fontSize: '0.78rem' }}>Risk Stratification</span>
-                <StatusBadge status={m.pregnancyStatus || m.riskLevel} />
+                <span style={{ color: 'var(--slate-500)', display: 'block', fontSize: '0.78rem', marginBottom: '0.25rem' }}>Risk Stratification</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <StatusBadge status={d.pregnancy?.status || m.pregnancyStatus || m.riskLevel} />
+                  <select
+                    aria-label="Update pregnancy risk status"
+                    value={d.pregnancy?.status || m.pregnancyStatus || 'Active'}
+                    disabled={updatingRisk}
+                    onChange={(e) => handleRiskStatusChange(e.target.value)}
+                    style={{
+                      padding: '0.25rem 0.55rem',
+                      fontSize: '0.78rem',
+                      fontWeight: 600,
+                      borderRadius: 'var(--radius-sm)',
+                      border: '1px solid var(--slate-200)',
+                      background: 'var(--white)',
+                      color: 'var(--slate-700)',
+                      cursor: updatingRisk ? 'wait' : 'pointer',
+                    }}
+                  >
+                    <option value="Active">Active (Normal)</option>
+                    <option value="High Risk">High Risk</option>
+                    <option value="Approaching Delivery">Approaching Delivery</option>
+                    <option value="Delivered">Delivered</option>
+                  </select>
+                </div>
               </div>
             </div>
           </div>
@@ -2478,13 +2819,12 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
                     <td><strong>{s.symptomName}</strong></td>
                     <td>
                       <span
-                        className={`badge-pill ${
-                          s.severity === 'Severe'
-                            ? 'high-risk'
-                            : s.severity === 'Moderate'
+                        className={`badge-pill ${s.severity === 'Severe'
+                          ? 'high-risk'
+                          : s.severity === 'Moderate'
                             ? 'pending'
                             : 'completed'
-                        }`}
+                          }`}
                       >
                         {s.severity}
                       </span>
@@ -2503,10 +2843,10 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
       {!isAdmin && vaccineModal && (
         <Modal
           title={`Add Vaccination — ${m.name}`}
-          onClose={() => setVaccineModal(false)}
+          onClose={() => { setVaccineModal(false); setVaccineErrors({}); }}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setVaccineModal(false)}>Cancel</button>
+              <button className="btn-secondary" onClick={() => { setVaccineModal(false); setVaccineErrors({}); }}>Cancel</button>
               <button className="btn-primary" onClick={handleSaveVaccination} disabled={savingVaccine}>
                 {savingVaccine ? 'Saving...' : 'Save Vaccination'}
               </button>
@@ -2514,30 +2854,36 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
           }
         >
           <div className="form-group">
-            <label>Vaccine Name</label>
+            <label>Vaccine Name *</label>
             <input
               type="text"
               value={vaccineForm.vaccineName}
-              onChange={(e) => setVaccineForm((p) => ({ ...p, vaccineName: e.target.value }))}
+              className={vaccineErrors.vaccineName ? 'input-error' : ''}
+              onChange={(e) => { setVaccineForm((p) => ({ ...p, vaccineName: e.target.value })); setVaccineErrors((p) => ({ ...p, vaccineName: '' })); }}
               placeholder="e.g. Tetanus Toxoid (TT 1), Tdap, Influenza"
             />
+            {vaccineErrors.vaccineName && <span className="field-error">{vaccineErrors.vaccineName}</span>}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
             <div className="form-group">
-              <label>Date Administered / Scheduled</label>
+              <label>Date Administered / Scheduled *</label>
               <input
                 type="date"
                 value={vaccineForm.vaccinationDate}
-                onChange={(e) => setVaccineForm((p) => ({ ...p, vaccinationDate: e.target.value }))}
+                className={vaccineErrors.vaccinationDate ? 'input-error' : ''}
+                onChange={(e) => { setVaccineForm((p) => ({ ...p, vaccinationDate: e.target.value })); setVaccineErrors((p) => ({ ...p, vaccinationDate: '' })); }}
               />
+              {vaccineErrors.vaccinationDate && <span className="field-error">{vaccineErrors.vaccinationDate}</span>}
             </div>
             <div className="form-group">
               <label>Next Dose Date (Optional)</label>
               <input
                 type="date"
                 value={vaccineForm.nextDate}
-                onChange={(e) => setVaccineForm((p) => ({ ...p, nextDate: e.target.value }))}
+                className={vaccineErrors.nextDate ? 'input-error' : ''}
+                onChange={(e) => { setVaccineForm((p) => ({ ...p, nextDate: e.target.value })); setVaccineErrors((p) => ({ ...p, nextDate: '' })); }}
               />
+              {vaccineErrors.nextDate && <span className="field-error">{vaccineErrors.nextDate}</span>}
             </div>
           </div>
           <div className="form-group">
@@ -2558,10 +2904,10 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
       {!isAdmin && growthModal && (
         <Modal
           title={`Log Baby Growth & Ultrasound — ${m.name}`}
-          onClose={() => setGrowthModal(false)}
+          onClose={() => { setGrowthModal(false); setGrowthErrors({}); }}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setGrowthModal(false)}>Cancel</button>
+              <button className="btn-secondary" onClick={() => { setGrowthModal(false); setGrowthErrors({}); }}>Cancel</button>
               <button className="btn-primary" onClick={handleSaveGrowth} disabled={savingGrowth}>
                 {savingGrowth ? 'Saving...' : 'Save Growth Record'}
               </button>
@@ -2570,25 +2916,29 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
         >
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1rem' }}>
             <div className="form-group">
-              <label>Gestation Week</label>
+              <label>Gestation Week *</label>
               <input
                 type="number"
                 min="1"
                 max="42"
                 value={growthForm.week}
-                onChange={(e) => setGrowthForm((p) => ({ ...p, week: e.target.value }))}
+                className={growthErrors.week ? 'input-error' : ''}
+                onChange={(e) => { setGrowthForm((p) => ({ ...p, week: e.target.value })); setGrowthErrors((p) => ({ ...p, week: '' })); }}
                 placeholder="e.g. 24"
               />
+              {growthErrors.week && <span className="field-error">{growthErrors.week}</span>}
             </div>
             <div className="form-group">
-              <label>Fetal Weight (g)</label>
+              <label>Fetal Weight (g) *</label>
               <input
                 type="number"
                 step="0.1"
                 value={growthForm.weight}
-                onChange={(e) => setGrowthForm((p) => ({ ...p, weight: e.target.value }))}
+                className={growthErrors.weight ? 'input-error' : ''}
+                onChange={(e) => { setGrowthForm((p) => ({ ...p, weight: e.target.value })); setGrowthErrors((p) => ({ ...p, weight: '' })); }}
                 placeholder="e.g. 600"
               />
+              {growthErrors.weight && <span className="field-error">{growthErrors.weight}</span>}
             </div>
             <div className="form-group">
               <label>Length (cm)</label>
@@ -2596,9 +2946,11 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
                 type="number"
                 step="0.1"
                 value={growthForm.length}
-                onChange={(e) => setGrowthForm((p) => ({ ...p, length: e.target.value }))}
+                className={growthErrors.length ? 'input-error' : ''}
+                onChange={(e) => { setGrowthForm((p) => ({ ...p, length: e.target.value })); setGrowthErrors((p) => ({ ...p, length: '' })); }}
                 placeholder="e.g. 30"
               />
+              {growthErrors.length && <span className="field-error">{growthErrors.length}</span>}
             </div>
           </div>
           <div className="form-group">
@@ -2617,10 +2969,10 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
       {!isAdmin && vitalsModal && (
         <Modal
           title={`Log Antenatal Vitals — ${m.name}`}
-          onClose={() => setVitalsModal(false)}
+          onClose={() => { setVitalsModal(false); setVitalsErrors({}); }}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setVitalsModal(false)}>Cancel</button>
+              <button className="btn-secondary" onClick={() => { setVitalsModal(false); setVitalsErrors({}); }}>Cancel</button>
               <button className="btn-primary" onClick={handleSaveVitals} disabled={savingVitals}>
                 {savingVitals ? 'Saving...' : 'Save Health Record'}
               </button>
@@ -2634,17 +2986,21 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
                 type="number"
                 step="0.1"
                 value={vitalsForm.weight}
-                onChange={(e) => setVitalsForm((p) => ({ ...p, weight: e.target.value }))}
+                className={vitalsErrors.weight ? 'input-error' : ''}
+                onChange={(e) => { setVitalsForm((p) => ({ ...p, weight: e.target.value })); setVitalsErrors((p) => ({ ...p, weight: '' })); }}
                 placeholder="e.g. 69.2"
               />
+              {vitalsErrors.weight && <span className="field-error">{vitalsErrors.weight}</span>}
             </div>
             <div className="form-group">
               <label>Blood Pressure (mmHg)</label>
               <input
                 value={vitalsForm.bloodPressure}
-                onChange={(e) => setVitalsForm((p) => ({ ...p, bloodPressure: e.target.value }))}
+                className={vitalsErrors.bloodPressure ? 'input-error' : ''}
+                onChange={(e) => { setVitalsForm((p) => ({ ...p, bloodPressure: e.target.value })); setVitalsErrors((p) => ({ ...p, bloodPressure: '' })); }}
                 placeholder="e.g. 120/80"
               />
+              {vitalsErrors.bloodPressure && <span className="field-error">{vitalsErrors.bloodPressure}</span>}
             </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
@@ -2684,11 +3040,13 @@ function PatientDossier({ motherId, onBack, isAdmin = false }) {
    DIAGNOSE FORM (With 1-Click Clinical Medication Presets)
    ═══════════════════════════════════════════════════════════════════════════ */
 function DiagnoseForm({ appointment, user, onBack }) {
+  const toast = useToast();
   const [form, setForm] = useState({
     diagnosis: '',
     notes: '',
     prescriptions: [{ medicineName: 'Folic Acid', dosage: '5 mg', frequency: 'Once daily (Morning)', duration: '30 days' }],
   });
+  const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState(false);
 
@@ -2725,14 +3083,41 @@ function DiagnoseForm({ appointment, user, onBack }) {
     }));
 
   const save = async () => {
+    const errs = {};
+    if (!form.diagnosis || form.diagnosis.trim().length < 3) {
+      errs.diagnosis = 'Diagnosis summary is required (at least 3 characters).';
+    }
+    const nonEmptyRx = form.prescriptions.filter(
+      (rx) => rx.medicineName.trim() || rx.dosage.trim() || rx.frequency.trim() || rx.duration.trim()
+    );
+    const incompleteIdx = nonEmptyRx.findIndex(
+      (rx) => !rx.medicineName.trim() || !rx.dosage.trim() || !rx.frequency.trim() || !rx.duration.trim()
+    );
+    if (incompleteIdx !== -1) {
+      errs.prescriptions = 'Complete all fields (Medicine, Dosage, Frequency, Duration) for each prescription row.';
+    }
+    if (Object.keys(errs).length > 0) {
+      setErrors(errs);
+      toast.warning('Validation Error', errs.diagnosis || errs.prescriptions);
+      return;
+    }
+    setErrors({});
     setSaving(true);
-    await api.createDiagnosis({
-      appointmentId: appointment.appointmentId,
-      doctorId: user.doctor_id,
-      ...form,
-    });
-    setSaving(false);
-    setDone(true);
+    try {
+      await api.createDiagnosis({
+        appointmentId: appointment.appointmentId,
+        doctorId: user.doctor_id,
+        diagnosis: form.diagnosis.trim(),
+        notes: (form.notes || '').trim(),
+        prescriptions: nonEmptyRx,
+      });
+      toast.success('Diagnosis Recorded', 'Diagnosis and prescription saved successfully.');
+      setDone(true);
+    } catch (err) {
+      toast.error('Save Failed', err?.message || 'Unable to save clinical diagnosis.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   if (done) {
@@ -2780,13 +3165,15 @@ function DiagnoseForm({ appointment, user, onBack }) {
           </div>
           <div className="card-modern-body">
             <div className="form-group">
-              <label>Diagnosis Summary</label>
+              <label>Diagnosis Summary *</label>
               <textarea
                 rows={2}
                 value={form.diagnosis}
-                onChange={(e) => setForm((p) => ({ ...p, diagnosis: e.target.value }))}
+                className={errors.diagnosis ? 'input-error' : ''}
+                onChange={(e) => { setForm((p) => ({ ...p, diagnosis: e.target.value })); setErrors((p) => ({ ...p, diagnosis: '' })); }}
                 placeholder="e.g. Normal Intrauterine Pregnancy, 26 Weeks with Stable Vitals..."
               />
+              {errors.diagnosis && <span className="field-error">{errors.diagnosis}</span>}
             </div>
             <div className="form-group">
               <label>Clinical Notes & Follow-up Instructions</label>
@@ -2895,24 +3282,33 @@ function DiagnoseForm({ appointment, user, onBack }) {
    CONTENT CMS (Health Articles, Exercises, Nutrition Guides)
    ═══════════════════════════════════════════════════════════════════════════ */
 function ContentCMS({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, onBack }) {
+  const toast = useToast();
   const refreshKey = React.useContext(RefreshContext);
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [modal, setModal] = useState(null);
   const [form, setForm] = useState({});
+  const [formErrors, setFormErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [confirmDeleteItem, setConfirmDeleteItem] = useState(null);
   const hasLoadedRef = useRef(false);
 
   const load = useCallback(() => {
     if (!hasLoadedRef.current) setLoading(true);
-    fetchFn().then((d) => {
-      setData(d);
-      hasLoadedRef.current = true;
-      setLoading(false);
-    }).catch(() => {
-      hasLoadedRef.current = true;
-      setLoading(false);
-    });
-  }, [fetchFn]);
+    setLoadError('');
+    fetchFn()
+      .then((d) => {
+        setData(Array.isArray(d) ? d : []);
+        hasLoadedRef.current = true;
+        setLoading(false);
+      })
+      .catch((err) => {
+        setLoadError(err?.message || `Unable to load ${title.toLowerCase()}.`);
+        hasLoadedRef.current = true;
+        setLoading(false);
+      });
+  }, [fetchFn, title]);
 
   useEffect(() => {
     load();
@@ -2920,29 +3316,72 @@ function ContentCMS({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, 
 
   const openAdd = () => {
     setForm({});
+    setFormErrors({});
     setModal('add');
   };
   const openEdit = (item) => {
     setForm({ ...item });
+    setFormErrors({});
     setModal(item);
   };
-  const close = () => setModal(null);
-
-  const save = async () => {
-    if (modal === 'add') await createFn(form);
-    else await updateFn(modal.articleId || modal.exerciseId || modal.nutritionId, form);
-    close();
-    load();
-  };
-
-  const remove = async (item) => {
-    if (window.confirm('Delete this resource item?')) {
-      await deleteFn(item.articleId || item.exerciseId || item.nutritionId);
-      load();
-    }
+  const close = () => {
+    setModal(null);
+    setFormErrors({});
   };
 
   const descKey = title === 'Health Articles' ? 'content' : 'description';
+
+  const save = async () => {
+    const errs = {};
+    if (!form.title || form.title.trim().length < 3) {
+      errs.title = 'Title is required (at least 3 characters).';
+    }
+    if (!form[descKey] || form[descKey].trim().length < 10) {
+      errs[descKey] = 'Description is required (at least 10 characters).';
+    }
+    if (form.imageUrl && form.imageUrl.trim() && !isValidUrl(form.imageUrl.trim())) {
+      errs.imageUrl = 'Enter a valid image URL starting with http:// or https://.';
+    }
+    if (Object.keys(errs).length > 0) {
+      setFormErrors(errs);
+      return;
+    }
+    setFormErrors({});
+    setSaving(true);
+    try {
+      const payload = {
+        ...form,
+        title: form.title.trim(),
+        [descKey]: form[descKey].trim(),
+        imageUrl: form.imageUrl ? form.imageUrl.trim() : '',
+      };
+      if (modal === 'add') {
+        await createFn(payload);
+        toast.success('Resource Published', `${title.slice(0, -1)} created successfully.`);
+      } else {
+        await updateFn(modal.articleId || modal.exerciseId || modal.nutritionId, payload);
+        toast.success('Resource Updated', `${title.slice(0, -1)} updated successfully.`);
+      }
+      close();
+      load();
+    } catch (err) {
+      toast.error('Save Failed', err?.message || 'Unable to save resource.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!confirmDeleteItem) return;
+    try {
+      await deleteFn(confirmDeleteItem.articleId || confirmDeleteItem.exerciseId || confirmDeleteItem.nutritionId);
+      toast.info('Resource Deleted', 'The resource item has been removed.');
+      setConfirmDeleteItem(null);
+      load();
+    } catch (err) {
+      toast.error('Delete Failed', err?.message || 'Unable to delete resource.');
+    }
+  };
 
   return (
     <>
@@ -2965,6 +3404,8 @@ function ContentCMS({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, 
 
       {loading ? (
         <LoadingSpinner />
+      ) : loadError && data.length === 0 ? (
+        <ErrorState message={loadError} onRetry={load} />
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1.5rem' }}>
           {data.map((item, i) => (
@@ -2990,7 +3431,7 @@ function ContentCMS({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, 
                     <button className="btn-secondary btn-sm" onClick={() => openEdit(item)}>
                       <Edit3 size={13} />
                     </button>
-                    <button className="btn-secondary btn-sm" style={{ color: 'var(--rose-600)' }} onClick={() => remove(item)}>
+                    <button className="btn-secondary btn-sm" style={{ color: 'var(--rose-600)' }} onClick={() => setConfirmDeleteItem(item)}>
                       <Trash2 size={13} />
                     </button>
                   </div>
@@ -3008,34 +3449,51 @@ function ContentCMS({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, 
           footer={
             <>
               <button className="btn-secondary" onClick={close}>Cancel</button>
-              <button className="btn-primary" onClick={save}>Publish</button>
+              <button className="btn-primary" onClick={save} disabled={saving}>
+                {saving ? 'Publishing...' : 'Publish'}
+              </button>
             </>
           }
         >
           <div className="form-group">
-            <label>Title</label>
+            <label>Title *</label>
             <input
               value={form.title || ''}
-              onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
+              className={formErrors.title ? 'input-error' : ''}
+              onChange={(e) => { setForm((p) => ({ ...p, title: e.target.value })); setFormErrors((p) => ({ ...p, title: '' })); }}
             />
+            {formErrors.title && <span className="field-error">{formErrors.title}</span>}
           </div>
           <div className="form-group">
-            <label>{title === 'Health Articles' ? 'Full Article Content' : 'Guideline Description'}</label>
+            <label>{title === 'Health Articles' ? 'Full Article Content *' : 'Guideline Description *'}</label>
             <textarea
               rows={4}
               value={form[descKey] || ''}
-              onChange={(e) => setForm((p) => ({ ...p, [descKey]: e.target.value }))}
+              className={formErrors[descKey] ? 'input-error' : ''}
+              onChange={(e) => { setForm((p) => ({ ...p, [descKey]: e.target.value })); setFormErrors((p) => ({ ...p, [descKey]: '' })); }}
             />
+            {formErrors[descKey] && <span className="field-error">{formErrors[descKey]}</span>}
           </div>
           <div className="form-group">
             <label>Cover Image URL (Optional)</label>
             <input
               value={form.imageUrl || ''}
-              onChange={(e) => setForm((p) => ({ ...p, imageUrl: e.target.value }))}
+              className={formErrors.imageUrl ? 'input-error' : ''}
+              onChange={(e) => { setForm((p) => ({ ...p, imageUrl: e.target.value })); setFormErrors((p) => ({ ...p, imageUrl: '' })); }}
               placeholder="https://..."
             />
+            {formErrors.imageUrl && <span className="field-error">{formErrors.imageUrl}</span>}
           </div>
         </Modal>
+      )}
+
+      {confirmDeleteItem && (
+        <ConfirmModal
+          title="Delete Resource"
+          message={`Are you sure you want to delete "${confirmDeleteItem.title}"? This action cannot be undone.`}
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setConfirmDeleteItem(null)}
+        />
       )}
     </>
   );
@@ -3045,23 +3503,31 @@ function ContentCMS({ title, icon: Icon, fetchFn, createFn, updateFn, deleteFn, 
    NOTIFICATIONS CENTER & BROADCASTS
    ═══════════════════════════════════════════════════════════════════════════ */
 function NotificationsCenter({ onBack }) {
+  const toast = useToast();
   const refreshKey = React.useContext(RefreshContext);
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [form, setForm] = useState({ title: '', message: '' });
+  const [formErrors, setFormErrors] = useState({});
+  const [sending, setSending] = useState(false);
   const hasLoadedRef = useRef(false);
 
   const load = useCallback(() => {
     if (!hasLoadedRef.current) setLoading(true);
-    api.getNotifications().then((d) => {
-      setData(d);
-      hasLoadedRef.current = true;
-      setLoading(false);
-    }).catch(() => {
-      hasLoadedRef.current = true;
-      setLoading(false);
-    });
+    setLoadError('');
+    api.getNotifications()
+      .then((d) => {
+        setData(Array.isArray(d) ? d : []);
+        hasLoadedRef.current = true;
+        setLoading(false);
+      })
+      .catch((err) => {
+        setLoadError(err?.message || 'Unable to load notifications.');
+        hasLoadedRef.current = true;
+        setLoading(false);
+      });
   }, []);
 
   useEffect(() => {
@@ -3069,10 +3535,33 @@ function NotificationsCenter({ onBack }) {
   }, [load, refreshKey]);
 
   const send = async () => {
-    await api.sendBroadcastNotification(form);
-    setShowModal(false);
-    setForm({ title: '', message: '' });
-    load();
+    const errs = {};
+    if (!form.title || form.title.trim().length < 3) {
+      errs.title = 'Announcement title is required (at least 3 characters).';
+    }
+    if (!form.message || form.message.trim().length < 5) {
+      errs.message = 'Message details are required (at least 5 characters).';
+    }
+    if (Object.keys(errs).length > 0) {
+      setFormErrors(errs);
+      return;
+    }
+    setFormErrors({});
+    setSending(true);
+    try {
+      await api.sendBroadcastNotification({
+        title: form.title.trim(),
+        message: form.message.trim(),
+      });
+      toast.success('Broadcast Sent', 'Announcement has been dispatched to all recipients.');
+      setShowModal(false);
+      setForm({ title: '', message: '' });
+      load();
+    } catch (err) {
+      toast.error('Broadcast Failed', err?.message || 'Unable to send broadcast notification.');
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
@@ -3096,6 +3585,8 @@ function NotificationsCenter({ onBack }) {
 
       {loading ? (
         <LoadingSpinner />
+      ) : loadError && data.length === 0 ? (
+        <ErrorState message={loadError} onRetry={load} />
       ) : (
         <div className="card-modern">
           <div className="table-responsive">
@@ -3115,7 +3606,7 @@ function NotificationsCenter({ onBack }) {
                     <td style={{ maxWidth: 350 }}>{n.message}</td>
                     <td>
                       <span className={`badge-pill ${n.type === 'Urgent Alert' ? 'high-risk' : n.type === 'Broadcast' ? 'completed' : 'active'}`}>
-                        {n.type}
+                        {n.type}{n.recipientCount > 1 ? ` (${n.recipientCount} mothers)` : ''}
                       </span>
                     </td>
                     <td>{n.createdAt}</td>
@@ -3130,30 +3621,36 @@ function NotificationsCenter({ onBack }) {
       {showModal && (
         <Modal
           title="Send National Broadcast Announcement"
-          onClose={() => setShowModal(false)}
+          onClose={() => { setShowModal(false); setFormErrors({}); }}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setShowModal(false)}>Cancel</button>
-              <button className="btn-primary" onClick={send}>Send Broadcast</button>
+              <button className="btn-secondary" onClick={() => { setShowModal(false); setFormErrors({}); }}>Cancel</button>
+              <button className="btn-primary" onClick={send} disabled={sending}>
+                {sending ? 'Sending...' : 'Send Broadcast'}
+              </button>
             </>
           }
         >
           <div className="form-group">
-            <label>Announcement Title</label>
+            <label>Announcement Title *</label>
             <input
               value={form.title}
-              onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
+              className={formErrors.title ? 'input-error' : ''}
+              onChange={(e) => { setForm((p) => ({ ...p, title: e.target.value })); setFormErrors((p) => ({ ...p, title: '' })); }}
               placeholder="e.g. Free Tetanus Vaccine Booster Drive"
             />
+            {formErrors.title && <span className="field-error">{formErrors.title}</span>}
           </div>
           <div className="form-group">
-            <label>Message Details</label>
+            <label>Message Details *</label>
             <textarea
               rows={4}
               value={form.message}
-              onChange={(e) => setForm((p) => ({ ...p, message: e.target.value }))}
+              className={formErrors.message ? 'input-error' : ''}
+              onChange={(e) => { setForm((p) => ({ ...p, message: e.target.value })); setFormErrors((p) => ({ ...p, message: '' })); }}
               placeholder="Enter announcement instructions..."
             />
+            {formErrors.message && <span className="field-error">{formErrors.message}</span>}
           </div>
         </Modal>
       )}
@@ -3169,19 +3666,24 @@ function FeedbackPage({ onBack, isAdmin = true }) {
   const refreshKey = React.useContext(RefreshContext);
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [confirmDeleteFeedback, setConfirmDeleteFeedback] = useState(null);
   const hasLoadedRef = useRef(false);
 
   const load = useCallback(() => {
     if (!hasLoadedRef.current) setLoading(true);
-    api.getFeedback().then((d) => {
-      setData(d);
-      hasLoadedRef.current = true;
-      setLoading(false);
-    }).catch(() => {
-      hasLoadedRef.current = true;
-      setLoading(false);
-    });
+    setLoadError('');
+    api.getFeedback()
+      .then((d) => {
+        setData(Array.isArray(d) ? d : []);
+        hasLoadedRef.current = true;
+        setLoading(false);
+      })
+      .catch((err) => {
+        setLoadError(err?.message || 'Unable to load patient feedback.');
+        hasLoadedRef.current = true;
+        setLoading(false);
+      });
   }, []);
 
   useEffect(() => {
@@ -3216,6 +3718,8 @@ function FeedbackPage({ onBack, isAdmin = true }) {
 
       {loading ? (
         <LoadingSpinner />
+      ) : loadError && data.length === 0 ? (
+        <ErrorState message={loadError} onRetry={load} />
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1.5rem' }}>
           {data.map((f, i) => (
@@ -3266,6 +3770,7 @@ function FeedbackPage({ onBack, isAdmin = true }) {
    UNIFIED USER PROFILE MODAL (Admin & Doctor Account Management)
    ═══════════════════════════════════════════════════════════════════════════ */
 function UserProfileModal({ user, onClose, onUpdateUser }) {
+  const toast = useToast();
   const isAdmin = user.role === 'admin';
   const [profile, setProfile] = useState({
     name: user.name || '',
@@ -3274,7 +3779,10 @@ function UserProfileModal({ user, onClose, onUpdateUser }) {
     specialization: user.specialization || (isAdmin ? 'System Administrator' : 'Consultant Obstetrician & Gynaecologist'),
     photoUrl: user.photoUrl || '',
     password: '',
+    confirmPassword: '',
   });
+  const [errors, setErrors] = useState({});
+  const [submitError, setSubmitError] = useState('');
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState(false);
 
@@ -3290,7 +3798,7 @@ function UserProfileModal({ user, onClose, onUpdateUser }) {
             photoUrl: adm.photoUrl !== undefined && adm.photoUrl !== null ? adm.photoUrl : p.photoUrl,
           }));
         }
-      }).catch(() => {});
+      }).catch(() => { });
     } else if (!isAdmin && user.doctor_id) {
       api.getDoctorProfile(user.doctor_id).then((doc) => {
         if (doc) {
@@ -3303,29 +3811,54 @@ function UserProfileModal({ user, onClose, onUpdateUser }) {
             photoUrl: doc.photoUrl !== undefined && doc.photoUrl !== null ? doc.photoUrl : p.photoUrl,
           }));
         }
-      }).catch(() => {});
+      }).catch(() => { });
     }
   }, [isAdmin, user.admin_id, user.doctor_id]);
 
   const handleSave = async (e) => {
     e.preventDefault();
+    setSubmitError('');
+    const errs = {};
+    if (!profile.name || profile.name.trim().length < 2) {
+      errs.name = 'Full display name is required (at least 2 characters).';
+    }
+    if (!profile.email || !isValidEmail(profile.email)) {
+      errs.email = 'Enter a valid official email address.';
+    }
+    if (!profile.phone || !isValidPhone(profile.phone)) {
+      errs.phone = 'Enter a valid phone number (e.g. 0771234567).';
+    }
+    if (!isAdmin && (!profile.specialization || !profile.specialization.trim())) {
+      errs.specialization = 'Clinical specialization is required.';
+    }
+    if (profile.password && profile.password.length < 6) {
+      errs.password = 'New password must be at least 6 characters.';
+    }
+    if (profile.password && profile.password !== profile.confirmPassword) {
+      errs.confirmPassword = 'Passwords do not match.';
+    }
+    if (Object.keys(errs).length > 0) {
+      setErrors(errs);
+      return;
+    }
+    setErrors({});
     setSaving(true);
     try {
       const updatedUser = {
         ...user,
-        name: profile.name,
-        email: profile.email,
-        phone: profile.phone,
-        specialization: profile.specialization,
+        name: profile.name.trim(),
+        email: profile.email.trim(),
+        phone: profile.phone.trim(),
+        specialization: profile.specialization.trim(),
         photoUrl: profile.photoUrl || '',
       };
 
       if (isAdmin && user.admin_id) {
         const adminPayload = {
-          name: profile.name,
-          email: profile.email,
-          phone: profile.phone,
-          photoUrl: profile.photoUrl || '',
+          name: updatedUser.name,
+          email: updatedUser.email,
+          phone: updatedUser.phone,
+          photoUrl: updatedUser.photoUrl,
         };
         if (profile.password) {
           adminPayload.password = profile.password;
@@ -3333,11 +3866,11 @@ function UserProfileModal({ user, onClose, onUpdateUser }) {
         await api.updateAdminProfile(user.admin_id, adminPayload);
       } else if (!isAdmin && user.doctor_id) {
         const docPayload = {
-          name: profile.name,
-          email: profile.email,
-          phone: profile.phone,
-          specialization: profile.specialization,
-          photoUrl: profile.photoUrl || '',
+          name: updatedUser.name,
+          email: updatedUser.email,
+          phone: updatedUser.phone,
+          specialization: updatedUser.specialization,
+          photoUrl: updatedUser.photoUrl,
         };
         if (profile.password) {
           docPayload.password = profile.password;
@@ -3349,11 +3882,16 @@ function UserProfileModal({ user, onClose, onUpdateUser }) {
         onUpdateUser(updatedUser);
       }
 
+      toast.success('Profile Saved', 'Your account profile has been updated.');
       setSuccessMsg(true);
       setTimeout(() => {
         setSuccessMsg(false);
         onClose();
       }, 1200);
+    } catch (err) {
+      const msg = err?.message || 'Unable to save profile changes.';
+      setSubmitError(msg);
+      toast.error('Update Failed', msg);
     } finally {
       setSaving(false);
     }
@@ -3379,6 +3917,8 @@ function UserProfileModal({ user, onClose, onUpdateUser }) {
         </>
       }
     >
+      {submitError && <div className="error-banner">{submitError}</div>}
+
       {successMsg && (
         <div
           style={{
@@ -3439,8 +3979,18 @@ function UserProfileModal({ user, onClose, onUpdateUser }) {
                 onChange={async (e) => {
                   const file = e.target.files?.[0];
                   if (!file) return;
-                  const dataUrl = await readImageAsDataUrl(file);
-                  setProfile((p) => ({ ...p, photoUrl: dataUrl }));
+                  const fileErr = validateImageFile(file);
+                  if (fileErr) {
+                    toast.error('Invalid Image', fileErr);
+                    e.target.value = '';
+                    return;
+                  }
+                  try {
+                    const dataUrl = await readImageAsDataUrl(file);
+                    setProfile((p) => ({ ...p, photoUrl: dataUrl }));
+                  } catch (err) {
+                    toast.error('Image Error', err?.message || 'Failed to load selected image.');
+                  }
                 }}
               />
             </label>
@@ -3458,57 +4008,78 @@ function UserProfileModal({ user, onClose, onUpdateUser }) {
         </div>
       </div>
 
-      <form onSubmit={handleSave}>
+      <form noValidate onSubmit={handleSave}>
         <div className="form-group">
-          <label>Full Display Name</label>
+          <label>Full Display Name *</label>
           <input
             value={profile.name}
-            onChange={(e) => setProfile((p) => ({ ...p, name: e.target.value }))}
+            className={errors.name ? 'input-error' : ''}
+            onChange={(e) => { setProfile((p) => ({ ...p, name: e.target.value })); setErrors((p) => ({ ...p, name: '' })); }}
             placeholder="e.g. Dr. Nimal Wickramasinghe"
-            required
           />
+          {errors.name && <span className="field-error">{errors.name}</span>}
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
           <div className="form-group">
-            <label>Official Email Address</label>
+            <label>Official Email Address *</label>
             <input
               type="email"
               value={profile.email}
-              onChange={(e) => setProfile((p) => ({ ...p, email: e.target.value }))}
+              className={errors.email ? 'input-error' : ''}
+              onChange={(e) => { setProfile((p) => ({ ...p, email: e.target.value })); setErrors((p) => ({ ...p, email: '' })); }}
               placeholder="e.g. doctor@mothercare.lk"
-              required
             />
+            {errors.email && <span className="field-error">{errors.email}</span>}
           </div>
           <div className="form-group">
-            <label>Contact Phone Number</label>
+            <label>Contact Phone Number *</label>
             <input
               value={profile.phone}
-              onChange={(e) => setProfile((p) => ({ ...p, phone: e.target.value }))}
+              className={errors.phone ? 'input-error' : ''}
+              onChange={(e) => { setProfile((p) => ({ ...p, phone: e.target.value })); setErrors((p) => ({ ...p, phone: '' })); }}
               placeholder="e.g. 0771234567"
             />
+            {errors.phone && <span className="field-error">{errors.phone}</span>}
           </div>
         </div>
 
         {!isAdmin && (
           <div className="form-group">
-            <label>Clinical Specialization / Department</label>
+            <label>Clinical Specialization / Department *</label>
             <input
               value={profile.specialization}
-              onChange={(e) => setProfile((p) => ({ ...p, specialization: e.target.value }))}
+              className={errors.specialization ? 'input-error' : ''}
+              onChange={(e) => { setProfile((p) => ({ ...p, specialization: e.target.value })); setErrors((p) => ({ ...p, specialization: '' })); }}
               placeholder="e.g. Consultant Obstetrician & Gynaecologist"
             />
+            {errors.specialization && <span className="field-error">{errors.specialization}</span>}
           </div>
         )}
 
-        <div className="form-group">
-          <label>Update Password (Optional)</label>
-          <input
-            type="password"
-            value={profile.password}
-            onChange={(e) => setProfile((p) => ({ ...p, password: e.target.value }))}
-            placeholder="Leave blank to keep existing password"
-          />
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+          <div className="form-group">
+            <label>Update Password (Optional)</label>
+            <input
+              type="password"
+              value={profile.password}
+              className={errors.password ? 'input-error' : ''}
+              onChange={(e) => { setProfile((p) => ({ ...p, password: e.target.value })); setErrors((p) => ({ ...p, password: '', confirmPassword: '' })); }}
+              placeholder="Leave blank to keep existing"
+            />
+            {errors.password && <span className="field-error">{errors.password}</span>}
+          </div>
+          <div className="form-group">
+            <label>Re-enter New Password</label>
+            <input
+              type="password"
+              value={profile.confirmPassword}
+              className={errors.confirmPassword ? 'input-error' : ''}
+              onChange={(e) => { setProfile((p) => ({ ...p, confirmPassword: e.target.value })); setErrors((p) => ({ ...p, confirmPassword: '' })); }}
+              placeholder="Re-enter new password"
+            />
+            {errors.confirmPassword && <span className="field-error">{errors.confirmPassword}</span>}
+          </div>
         </div>
 
         <div
@@ -3539,11 +4110,20 @@ function UserProfileModal({ user, onClose, onUpdateUser }) {
 function DoctorDashboard({ user, setPage, setSelectedMother }) {
   const refreshKey = React.useContext(RefreshContext);
   const [stats, setStats] = useState(null);
+  const [loadError, setLoadError] = useState('');
+
+  const loadStats = useCallback(() => {
+    setLoadError('');
+    api.doctorStats(user.doctor_id)
+      .then(setStats)
+      .catch((err) => setLoadError(err?.message || 'Unable to load doctor dashboard statistics.'));
+  }, [user.doctor_id]);
 
   useEffect(() => {
-    api.doctorStats(user.doctor_id).then(setStats);
-  }, [user.doctor_id, refreshKey]);
+    loadStats();
+  }, [loadStats, refreshKey]);
 
+  if (loadError && !stats) return <ErrorState message={loadError} onRetry={loadStats} />;
   if (!stats) return <LoadingSpinner />;
 
   return (
@@ -3694,6 +4274,8 @@ function AppContent() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [newMotherModal, setNewMotherModal] = useState(false);
   const [newMotherForm, setNewMotherForm] = useState({});
+  const [newMotherErrors, setNewMotherErrors] = useState({});
+  const [creatingMother, setCreatingMother] = useState(false);
   const [createdMotherCreds, setCreatedMotherCreds] = useState(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -3714,20 +4296,20 @@ function AppContent() {
           setHighRiskCount(stats.highRiskPregnancies || 0);
           setPendingAppCount(stats.pendingAppointments || 0);
         })
-        .catch(() => {});
+        .catch(() => { });
     } else {
       api.doctorStats(user?.doctor_id)
         .then((stats) => {
           setHighRiskCount(stats.highRiskPatientsCount || 0);
           setPendingAppCount(stats.pendingAppointmentsCount || 0);
         })
-        .catch(() => {});
+        .catch(() => { });
     }
     api.getNotifications()
       .then((list) => {
         setNotificationsCount(Array.isArray(list) ? list.length : 0);
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [user]);
 
   const handleRefresh = useCallback((silent = false) => {
@@ -3829,35 +4411,43 @@ function AppContent() {
   };
 
   const handleCreateMother = async () => {
-    if (!newMotherForm.name || !newMotherForm.name.trim()) {
-      toast.warning('Name Required', 'Please enter the mother full name.');
+    const errs = validateMotherForm(newMotherForm);
+    if (Object.keys(errs).length > 0) {
+      setNewMotherErrors(errs);
+      toast.warning('Validation Error', Object.values(errs)[0]);
       return;
     }
-    if (!newMotherForm.email || !newMotherForm.email.trim()) {
-      toast.warning('Email Required', 'Please enter the mother email address.');
-      return;
-    }
+    setNewMotherErrors({});
+    setCreatingMother(true);
     try {
       const payload = {
         ...newMotherForm,
+        name: newMotherForm.name.trim(),
+        email: newMotherForm.email.trim(),
+        phone: newMotherForm.phone.trim(),
+        nic: newMotherForm.nic ? newMotherForm.nic.trim() : '',
+        address: newMotherForm.address ? newMotherForm.address.trim() : '',
         currentWeek: newMotherForm.currentWeek ? Number(newMotherForm.currentWeek) : null,
       };
       const created = await api.createMother(payload);
-      toast.success('Mother Registered', `${newMotherForm.name} has been added to MotherCare+.`);
+      toast.success('Mother Registered', `${payload.name} has been added to MotherCare+.`);
       if (created?.tempPassword) {
         setCreatedMotherCreds({
-          name: created.name || newMotherForm.name,
-          email: created.email || newMotherForm.email,
+          name: created.name || payload.name,
+          email: created.email || payload.email,
           tempPassword: created.tempPassword,
         });
       }
       setNewMotherModal(false);
       setNewMotherForm({});
+      setNewMotherErrors({});
       refreshCounts();
       setRefreshKey((k) => k + 1);
       navigateTo('mothers');
     } catch (err) {
       toast.error('Registration Failed', err.message || 'Could not register mother.');
+    } finally {
+      setCreatingMother(false);
     }
   };
 
@@ -3869,7 +4459,7 @@ function AppContent() {
       <LandingPage
         user={user}
         onSignIn={() => setAuthView('login')}
-        onEnterWorkspace={() => {}}
+        onEnterWorkspace={() => { }}
       />
     );
   }
@@ -4000,6 +4590,7 @@ function AppContent() {
             { key: 'email', label: 'Official Email Address', type: 'email', placeholder: 'e.g. doctor@mothercare.lk' },
             { key: 'phone', label: 'Contact Phone Number', placeholder: 'e.g. 0771234567' },
             { key: 'password', label: 'Portal Password (Default: doctor123)', type: 'password', placeholder: 'Leave blank to keep default' },
+            { key: 'confirmPassword', label: 'Re-enter Password', type: 'password', placeholder: 'Re-enter password to confirm' },
           ]}
         />
       );
@@ -4033,6 +4624,7 @@ function AppContent() {
             { key: 'email', label: 'Official Email Address', type: 'email', placeholder: 'e.g. kumari@mothercare.lk' },
             { key: 'phone', label: 'Contact Phone Number', placeholder: 'e.g. 0761122334' },
             { key: 'password', label: 'Portal Password (Default: midwife123)', type: 'password', placeholder: 'Leave blank to keep default' },
+            { key: 'confirmPassword', label: 'Re-enter Password', type: 'password', placeholder: 'Re-enter password to confirm' },
           ]}
         />
       );
@@ -4159,39 +4751,47 @@ function AppContent() {
       {newMotherModal && (
         <Modal
           title="Register Pregnant Mother into System"
-          onClose={() => setNewMotherModal(false)}
+          onClose={() => { setNewMotherModal(false); setNewMotherErrors({}); }}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setNewMotherModal(false)}>Cancel</button>
-              <button className="btn-primary" onClick={handleCreateMother}>Save & Register</button>
+              <button className="btn-secondary" onClick={() => { setNewMotherModal(false); setNewMotherErrors({}); }}>Cancel</button>
+              <button className="btn-primary" onClick={handleCreateMother} disabled={creatingMother}>
+                {creatingMother ? 'Registering...' : 'Save & Register'}
+              </button>
             </>
           }
         >
           <div className="form-group">
-            <label>Mother Full Name</label>
+            <label>Mother Full Name *</label>
             <input
               value={newMotherForm.name || ''}
-              onChange={(e) => setNewMotherForm((p) => ({ ...p, name: e.target.value }))}
+              className={newMotherErrors.name ? 'input-error' : ''}
+              onChange={(e) => { setNewMotherForm((p) => ({ ...p, name: e.target.value })); setNewMotherErrors((p) => ({ ...p, name: '' })); }}
               placeholder="e.g. Kasuni Jayawardena"
             />
+            {newMotherErrors.name && <span className="field-error">{newMotherErrors.name}</span>}
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
             <div className="form-group">
-              <label>Email Address</label>
+              <label>Email Address *</label>
               <input
                 type="email"
                 value={newMotherForm.email || ''}
-                onChange={(e) => setNewMotherForm((p) => ({ ...p, email: e.target.value }))}
+                className={newMotherErrors.email ? 'input-error' : ''}
+                onChange={(e) => { setNewMotherForm((p) => ({ ...p, email: e.target.value })); setNewMotherErrors((p) => ({ ...p, email: '' })); }}
                 placeholder="e.g. kasuni@gmail.com"
               />
+              {newMotherErrors.email && <span className="field-error">{newMotherErrors.email}</span>}
             </div>
             <div className="form-group">
-              <label>Contact Phone</label>
+              <label>Contact Phone *</label>
               <input
                 value={newMotherForm.phone || ''}
-                onChange={(e) => setNewMotherForm((p) => ({ ...p, phone: e.target.value }))}
+                className={newMotherErrors.phone ? 'input-error' : ''}
+                onChange={(e) => { setNewMotherForm((p) => ({ ...p, phone: e.target.value })); setNewMotherErrors((p) => ({ ...p, phone: '' })); }}
                 placeholder="07xxxxxxxx"
               />
+              {newMotherErrors.phone && <span className="field-error">{newMotherErrors.phone}</span>}
             </div>
           </div>
           <div className="form-group">
@@ -4208,16 +4808,20 @@ function AppContent() {
               <input
                 type="date"
                 value={newMotherForm.dateOfBirth || ''}
-                onChange={(e) => setNewMotherForm((p) => ({ ...p, dateOfBirth: e.target.value }))}
+                className={newMotherErrors.dateOfBirth ? 'input-error' : ''}
+                onChange={(e) => { setNewMotherForm((p) => ({ ...p, dateOfBirth: e.target.value })); setNewMotherErrors((p) => ({ ...p, dateOfBirth: '' })); }}
               />
+              {newMotherErrors.dateOfBirth && <span className="field-error">{newMotherErrors.dateOfBirth}</span>}
             </div>
             <div className="form-group">
               <label>NIC Number</label>
               <input
                 value={newMotherForm.nic || ''}
-                onChange={(e) => setNewMotherForm((p) => ({ ...p, nic: e.target.value }))}
+                className={newMotherErrors.nic ? 'input-error' : ''}
+                onChange={(e) => { setNewMotherForm((p) => ({ ...p, nic: e.target.value })); setNewMotherErrors((p) => ({ ...p, nic: '' })); }}
                 placeholder="e.g. 199612345678"
               />
+              {newMotherErrors.nic && <span className="field-error">{newMotherErrors.nic}</span>}
             </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
@@ -4242,10 +4846,14 @@ function AppContent() {
               <label>Current Gestational Week</label>
               <input
                 type="number"
+                min="1"
+                max="42"
                 value={newMotherForm.currentWeek || ''}
-                onChange={(e) => setNewMotherForm((p) => ({ ...p, currentWeek: e.target.value }))}
+                className={newMotherErrors.currentWeek ? 'input-error' : ''}
+                onChange={(e) => { setNewMotherForm((p) => ({ ...p, currentWeek: e.target.value })); setNewMotherErrors((p) => ({ ...p, currentWeek: '' })); }}
                 placeholder="e.g. 24"
               />
+              {newMotherErrors.currentWeek && <span className="field-error">{newMotherErrors.currentWeek}</span>}
             </div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>

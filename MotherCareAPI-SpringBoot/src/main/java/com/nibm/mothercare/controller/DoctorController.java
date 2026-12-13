@@ -50,6 +50,14 @@ public class DoctorController {
         return ResponseEntity.ok(doctorService.getPatientDossier(motherId));
     }
 
+    @PutMapping("/patients/{motherId}/risk-status")
+    public ResponseEntity<Map<String, Object>> updatePatientRiskStatus(
+            @PathVariable Integer motherId,
+            @RequestBody Map<String, String> body) {
+        String status = body != null ? body.get("status") : null;
+        return ResponseEntity.ok(doctorService.updatePatientRiskStatus(motherId, status));
+    }
+
     @PostMapping("/diagnoses")
     public ResponseEntity<PatientDossierDto.DiagnosisDetail> createDiagnosis(@RequestBody DiagnosisRequest req) {
         return ResponseEntity.ok(doctorService.createDiagnosis(req));
