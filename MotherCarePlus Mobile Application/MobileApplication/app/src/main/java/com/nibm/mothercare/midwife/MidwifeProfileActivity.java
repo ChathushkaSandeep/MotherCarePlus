@@ -1,7 +1,7 @@
 package com.nibm.mothercare.midwife;
 
 import com.nibm.mothercare.CropProfilePhotoActivity;
-import com.nibm.mothercare.LoginActivity;
+import com.nibm.mothercare.GetStartedActivity;
 import com.nibm.mothercare.ProfileImageHelper;
 import com.nibm.mothercare.R;
 import com.nibm.mothercare.RetrofitClient;
@@ -87,7 +87,6 @@ public class MidwifeProfileActivity extends AppCompatActivity {
         txtStatPatients.setText("--");
         txtStatHighRisk.setText("--");
         loadLocalProfile();
-        syncProfileAndStats(false);
 
         layoutAvatarUpload.setOnClickListener(v -> openPhotoOptions());
         btnChangePhoto.setOnClickListener(v -> openPhotoOptions());
@@ -107,8 +106,8 @@ public class MidwifeProfileActivity extends AppCompatActivity {
 
         btnLogout.setOnClickListener(v -> {
             SessionManager.clear();
-            preferences.edit().clear().apply();
-            Intent intent = new Intent(MidwifeProfileActivity.this, LoginActivity.class);
+            preferences.edit().clear().commit();
+            Intent intent = new Intent(MidwifeProfileActivity.this, GetStartedActivity.class);
             intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             startActivity(intent);
             finish();

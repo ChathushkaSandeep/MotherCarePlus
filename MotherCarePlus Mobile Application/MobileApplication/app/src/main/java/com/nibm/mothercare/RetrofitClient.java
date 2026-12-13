@@ -3,16 +3,15 @@ package com.nibm.mothercare;
 import android.os.Build;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
+import okhttp3.Response;
 import retrofit2.Retrofit;
 import retrofit2.converter.gson.GsonConverterFactory;
 import java.util.concurrent.TimeUnit;
-import com.nibm.mothercare.SessionManager;
 
 public class RetrofitClient {
 
     private static final String EMULATOR_URL = "http://10.0.2.2:8080/";
     private static final String BASE_URL = "http://10.224.48.186:8080/";
-
 
     private static Retrofit retrofit;
 
@@ -37,14 +36,26 @@ public class RetrofitClient {
         if (retrofit == null) {
             OkHttpClient client = new OkHttpClient.Builder()
                     .addInterceptor(chain -> {
-                        // Add Authorization header if token is available
-                        String token = SessionManager.getToken();
                         Request original = chain.request();
+                        String path = original.url().encodedPath();
+                        boolean isAuthEndpoint = path != null && path.startsWith("/api/auth/");
+
                         Request.Builder builder = original.newBuilder();
-                        if (token != null && !token.isEmpty()) {
+                        String token = SessionManager.getToken();
+                        if (!isAuthEndpoint && token != null && !token.isEmpty()) {
                             builder.addHeader("Authorization", "Bearer " + token);
                         }
-                        return chain.proceed(builder.build());
+
+                        Response response = chain.proceed(builder.build());
+
+                        // Clear invalid/expired session only on 401 from authenticated endpoints;
+                        // network exceptions and 5xx errors never log the user out.
+                        if (!isAuthEndpoint && response.code() == 401
+                                && token != null && !token.isEmpty()) {
+                            MyApplication.onUnauthorizedResponse();
+                        }
+
+                        return response;
                     })
                     .connectTimeout(30, TimeUnit.SECONDS)
                     .readTimeout(30, TimeUnit.SECONDS)

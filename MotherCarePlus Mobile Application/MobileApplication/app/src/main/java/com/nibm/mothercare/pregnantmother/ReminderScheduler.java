@@ -27,6 +27,21 @@ import retrofit2.Response;
 public class ReminderScheduler {
 
     private static final String TAG = "ReminderScheduler";
+    private static final long SYNC_COOLDOWN_MS = 60_000L;
+    private static long lastSyncAtMs = 0L;
+    private static int lastSyncedMotherId = -1;
+
+    // Load appointments, medicines and vaccines at most once per cooldown unless forced
+    public static void syncAllRemindersIfNeeded(Context context, int motherId) {
+        if (context == null || motherId <= 0) return;
+        long now = System.currentTimeMillis();
+        if (lastSyncedMotherId == motherId && (now - lastSyncAtMs) < SYNC_COOLDOWN_MS) {
+            return;
+        }
+        lastSyncedMotherId = motherId;
+        lastSyncAtMs = now;
+        syncAllReminders(context, motherId);
+    }
 
     // Load appointments, medicines and vaccines and set reminders
     public static void syncAllReminders(Context context, int motherId) {

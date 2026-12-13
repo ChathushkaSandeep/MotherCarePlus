@@ -39,6 +39,8 @@ public class LoginActivity extends AppCompatActivity {
     private TextView txtForgotPassword;
 
     private SharedPreferences profilePrefs;
+    private boolean isLoginInProgress = false;
+    private Call<LoginResponse> activeLoginCall;
 
     private final ActivityResultLauncher<Intent> forgotPasswordLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -55,6 +57,28 @@ public class LoginActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        SessionManager.init(this);
+        SessionManager.SessionState sessionState = SessionManager.getSessionState();
+        if (sessionState == SessionManager.SessionState.VALID_MOTHER
+                || sessionState == SessionManager.SessionState.VALID_MIDWIFE) {
+            if (SessionManager.navigateToSavedDashboard(this)) {
+                return;
+            }
+        } else if (sessionState == SessionManager.SessionState.EXPIRED) {
+            SessionManager.clear();
+            Toast.makeText(
+                    this,
+                    "Session expired. Please sign in again.",
+                    Toast.LENGTH_LONG
+            ).show();
+        } else if (getIntent().getBooleanExtra("session_expired", false)) {
+            Toast.makeText(
+                    this,
+                    "Session expired. Please sign in again.",
+                    Toast.LENGTH_LONG
+            ).show();
+        }
 
         setContentView(R.layout.activity_login);
 
@@ -128,6 +152,9 @@ public class LoginActivity extends AppCompatActivity {
 
         // Login button
         btnLogin.setOnClickListener(v -> {
+            if (isLoginInProgress) {
+                return;
+            }
 
             v.animate()
                     .scaleX(0.96f)
@@ -172,6 +199,9 @@ public class LoginActivity extends AppCompatActivity {
     // --------------------------------------------------
 
     private void loginUser() {
+        if (isLoginInProgress) {
+            return;
+        }
 
         String email = edtEmail.getText() == null
                 ? ""
@@ -205,6 +235,7 @@ public class LoginActivity extends AppCompatActivity {
             return;
         }
 
+        isLoginInProgress = true;
         btnLogin.setEnabled(false);
         btnLogin.setText("Signing in...");
 
@@ -213,17 +244,18 @@ public class LoginActivity extends AppCompatActivity {
         Log.d(TAG, "Login request started");
         Log.d(TAG, "Login email: " + email);
 
-        Call<LoginResponse> call =
+        activeLoginCall =
                 RetrofitClient.getApiService().login(request);
 
-        call.enqueue(new Callback<LoginResponse>() {
+        activeLoginCall.enqueue(new Callback<LoginResponse>() {
 
             @Override
             public void onResponse(
                     Call<LoginResponse> call,
                     Response<LoginResponse> response
             ) {
-
+                isLoginInProgress = false;
+                activeLoginCall = null;
                 btnLogin.setEnabled(true);
                 btnLogin.setText("Sign In");
 
@@ -258,13 +290,18 @@ public class LoginActivity extends AppCompatActivity {
 
                         String role = user.getRole();
 
-                        boolean isMother = role != null &&
-                                (role.equalsIgnoreCase("MOTHER") ||
-                                        role.equalsIgnoreCase("PREGNANT_MOTHER"));
+                        boolean isMother = SessionManager.isMotherRole(role);
+                        boolean isMidwife = SessionManager.isMidwifeRole(role);
 
                         Integer motherId = result.getMotherId();
 
                         Log.d(TAG, "Is Mother Account: " + isMother);
+
+                        // Persistent login applies only to Mother and Midwife accounts
+                        if (!isMother && !isMidwife) {
+                            openDashboard(user, motherId);
+                            return;
+                        }
 
                         // Check Mother ID
                         if (isMother &&
@@ -282,33 +319,30 @@ public class LoginActivity extends AppCompatActivity {
                             return;
                         }
 
-                        // Save authentication token from response body
+                        // Save authentication session securely for Mother or Midwife
                         String token = result.getToken();
-                        if (token != null && !token.isEmpty()) {
-                            SessionManager.setToken(token);
-                            Log.d(TAG, "JWT Token saved successfully");
-                        } else {
+                        if (token == null || token.trim().isEmpty()) {
                             Log.e(TAG, "Token missing from login response");
+                            Toast.makeText(
+                                    LoginActivity.this,
+                                    "Authentication token missing. Please try again.",
+                                    Toast.LENGTH_LONG
+                            ).show();
+                            return;
                         }
 
-                        // Save logged-in User ID, Role, Name & Email
-                        SessionManager.setUserId(user.getUserId());
-                        SessionManager.setRole(role != null ? role.trim().toUpperCase() : "");
-                        SessionManager.setName(user.getName() != null ? user.getName() : "");
-                        SessionManager.setEmail(user.getEmail() != null ? user.getEmail() : "");
-
-                        // IMPORTANT: Save actual Mother ID
-                        if (isMother && motherId != null && motherId > 0) {
-
-                            SessionManager.setMotherId(motherId);
-
-                            Log.d(TAG,
-                                    "Mother ID saved in SessionManager: " +
-                                            SessionManager.getMotherId());
-
+                        boolean saved = SessionManager.saveAuthSession(
+                                token,
+                                user.getUserId(),
+                                isMother ? motherId : 0,
+                                role,
+                                user.getName(),
+                                user.getEmail()
+                        );
+                        if (saved) {
+                            Log.d(TAG, "Encrypted auth session saved successfully");
                         } else {
-
-                            SessionManager.setMotherId(0);
+                            Log.e(TAG, "Failed to persist auth session");
                         }
 
                         // Save profile details
@@ -390,9 +424,14 @@ public class LoginActivity extends AppCompatActivity {
                     Call<LoginResponse> call,
                     Throwable t
             ) {
-
+                isLoginInProgress = false;
+                activeLoginCall = null;
                 btnLogin.setEnabled(true);
                 btnLogin.setText("Sign In");
+
+                if (call.isCanceled()) {
+                    return;
+                }
 
                 Log.e(TAG, "Login API connection failed", t);
 
@@ -571,5 +610,14 @@ public class LoginActivity extends AppCompatActivity {
         );
 
         finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (activeLoginCall != null && !activeLoginCall.isCanceled()) {
+            activeLoginCall.cancel();
+        }
+        isLoginInProgress = false;
     }
 }

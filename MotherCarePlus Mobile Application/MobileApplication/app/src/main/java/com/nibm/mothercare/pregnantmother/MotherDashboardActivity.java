@@ -1,5 +1,6 @@
 package com.nibm.mothercare.pregnantmother;
 
+import com.nibm.mothercare.LoginActivity;
 import com.nibm.mothercare.MotherCareDialog;
 import com.nibm.mothercare.R;
 import com.nibm.mothercare.RetrofitClient;
@@ -107,6 +108,10 @@ public class MotherDashboardActivity extends AppCompatActivity {
     private LinearLayout btnReminders;
 
     private static final long DASHBOARD_REFRESH_INTERVAL_MS = 15000L;
+    private static final long RESUME_REFRESH_MIN_INTERVAL_MS = 5000L;
+    private boolean isRedirectingToLogin = false;
+    private boolean isDashboardFetching = false;
+    private long lastDashboardFetchAtMs = 0L;
     private final Handler dashboardRefreshHandler = new Handler(Looper.getMainLooper());
     private final Runnable dashboardRefreshRunnable = new Runnable() {
         @Override
@@ -121,6 +126,15 @@ public class MotherDashboardActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        SessionManager.init(this);
+        SessionManager.SessionState sessionState = SessionManager.getSessionState();
+        if (sessionState != SessionManager.SessionState.VALID_MOTHER) {
+            redirectToLogin(sessionState == SessionManager.SessionState.EXPIRED
+                    ? "Session expired. Please sign in again."
+                    : "Mother authentication required. Please sign in.");
+            return;
+        }
 
         setContentView(R.layout.activity_mother_dashboard);
 
@@ -192,9 +206,6 @@ public class MotherDashboardActivity extends AppCompatActivity {
         MotherCareDialog.attachDashboardExitHandler(this);
 
         requestNotificationPermission();
-        if (motherId > 0) {
-            ReminderScheduler.syncAllReminders(this, motherId);
-        }
     }
 
     private void requestNotificationPermission() {
@@ -300,6 +311,10 @@ public class MotherDashboardActivity extends AppCompatActivity {
     }
 
     private void fetchMotherDashboard(int id, boolean isBackgroundRefresh) {
+        if (isDashboardFetching) {
+            return;
+        }
+        isDashboardFetching = true;
 
         RetrofitClient.getApiService()
                 .getMotherDashboard(id)
@@ -310,6 +325,15 @@ public class MotherDashboardActivity extends AppCompatActivity {
                             Call<Map<String, Object>> call,
                             Response<Map<String, Object>> response
                     ) {
+                        isDashboardFetching = false;
+                        if (isFinishing() || isDestroyed() || isRedirectingToLogin) {
+                            return;
+                        }
+
+                        if (response.code() == 401 || response.code() == 403) {
+                            redirectToLogin("Session expired or unauthorized. Please sign in again.");
+                            return;
+                        }
 
                         if (!response.isSuccessful() || response.body() == null) {
 
@@ -323,6 +347,8 @@ public class MotherDashboardActivity extends AppCompatActivity {
 
                             return;
                         }
+
+                        lastDashboardFetchAtMs = System.currentTimeMillis();
 
                         Map<String, Object> body = response.body();
 
@@ -473,6 +499,7 @@ public class MotherDashboardActivity extends AppCompatActivity {
                             Call<Map<String, Object>> call,
                             Throwable t
                     ) {
+                        isDashboardFetching = false;
 
                         if (!isBackgroundRefresh) {
                             Toast.makeText(
@@ -1091,9 +1118,23 @@ public class MotherDashboardActivity extends AppCompatActivity {
 
         super.onResume();
 
+        if (isRedirectingToLogin) {
+            return;
+        }
+        SessionManager.SessionState sessionState = SessionManager.getSessionState();
+        if (sessionState != SessionManager.SessionState.VALID_MOTHER) {
+            redirectToLogin(sessionState == SessionManager.SessionState.EXPIRED
+                    ? "Session expired. Please sign in again."
+                    : "Mother authentication required. Please sign in.");
+            return;
+        }
+
         if (motherId > 0) {
-            fetchMotherDashboard(motherId, false);
-            ReminderScheduler.syncAllReminders(this, motherId);
+            long now = System.currentTimeMillis();
+            if ((now - lastDashboardFetchAtMs) >= RESUME_REFRESH_MIN_INTERVAL_MS) {
+                fetchMotherDashboard(motherId, false);
+            }
+            ReminderScheduler.syncAllRemindersIfNeeded(this, motherId);
             dashboardRefreshHandler.removeCallbacks(dashboardRefreshRunnable);
             dashboardRefreshHandler.postDelayed(dashboardRefreshRunnable, DASHBOARD_REFRESH_INTERVAL_MS);
         }
@@ -1120,5 +1161,23 @@ public class MotherDashboardActivity extends AppCompatActivity {
     protected void onPause() {
         super.onPause();
         dashboardRefreshHandler.removeCallbacks(dashboardRefreshRunnable);
+    }
+
+    private void redirectToLogin(String message) {
+        if (isRedirectingToLogin) {
+            return;
+        }
+        isRedirectingToLogin = true;
+        dashboardRefreshHandler.removeCallbacks(dashboardRefreshRunnable);
+        SessionManager.clear();
+        Toast.makeText(
+                MotherDashboardActivity.this,
+                message,
+                Toast.LENGTH_LONG
+        ).show();
+        Intent login = new Intent(MotherDashboardActivity.this, LoginActivity.class);
+        login.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        startActivity(login);
+        finish();
     }
 }

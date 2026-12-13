@@ -70,22 +70,23 @@ public class MidwifeDashboardActivity extends AppCompatActivity {
     private LinearLayout navVisits;
     private LinearLayout navProfile;
 
+    private static final long RESUME_REFRESH_MIN_INTERVAL_MS = 5000L;
     private int userId;
     private String midwifeName;
+    private boolean isRedirectingToLogin = false;
+    private boolean isDashboardFetching = false;
+    private long lastDashboardFetchAtMs = 0L;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // Check if logged in user is a midwife
-        String role = SessionManager.getRole();
-        String token = SessionManager.getToken();
-        if (token == null || token.trim().isEmpty() || !"MIDWIFE".equalsIgnoreCase(role)) {
-            Toast.makeText(this, "Midwife authentication required. Please sign in.", Toast.LENGTH_LONG).show();
-            Intent login = new Intent(this, LoginActivity.class);
-            login.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-            startActivity(login);
-            finish();
+        SessionManager.init(this);
+        SessionManager.SessionState sessionState = SessionManager.getSessionState();
+        if (sessionState != SessionManager.SessionState.VALID_MIDWIFE) {
+            redirectToLogin(sessionState == SessionManager.SessionState.EXPIRED
+                    ? "Session expired. Please sign in again."
+                    : "Midwife authentication required. Please sign in.");
             return;
         }
 
@@ -123,9 +124,32 @@ public class MidwifeDashboardActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (userId > 0) {
+        if (isRedirectingToLogin) {
+            return;
+        }
+        SessionManager.SessionState sessionState = SessionManager.getSessionState();
+        if (sessionState != SessionManager.SessionState.VALID_MIDWIFE) {
+            redirectToLogin(sessionState == SessionManager.SessionState.EXPIRED
+                    ? "Session expired. Please sign in again."
+                    : "Midwife authentication required. Please sign in.");
+            return;
+        }
+        if (userId > 0 && (System.currentTimeMillis() - lastDashboardFetchAtMs) >= RESUME_REFRESH_MIN_INTERVAL_MS) {
             fetchDashboardStats(userId);
         }
+    }
+
+    private void redirectToLogin(String message) {
+        if (isRedirectingToLogin) {
+            return;
+        }
+        isRedirectingToLogin = true;
+        SessionManager.clear();
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+        Intent login = new Intent(this, LoginActivity.class);
+        login.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        startActivity(login);
+        finish();
     }
 
     // Connect XML views
@@ -220,26 +244,25 @@ public class MidwifeDashboardActivity extends AppCompatActivity {
 
     // Load dashboard stats from API
     private void fetchDashboardStats(int uid) {
+        if (isDashboardFetching) {
+            return;
+        }
+        isDashboardFetching = true;
         progressMidwifeDashboard.setVisibility(View.VISIBLE);
         RetrofitClient.getApiService()
                 .getMidwifeDashboard(uid)
                 .enqueue(new Callback<MidwifeDashboardResponse>() {
                     @Override
                     public void onResponse(Call<MidwifeDashboardResponse> call, Response<MidwifeDashboardResponse> response) {
+                        isDashboardFetching = false;
                         if (isFinishing() || isDestroyed()) return;
                         progressMidwifeDashboard.setVisibility(View.GONE);
 
                         if (response.isSuccessful() && response.body() != null && response.body().isSuccess()) {
+                            lastDashboardFetchAtMs = System.currentTimeMillis();
                             bindDashboard(response.body());
                         } else if (response.code() == 401 || response.code() == 403) {
-                            Toast.makeText(MidwifeDashboardActivity.this,
-                                    "Session expired or unauthorized. Please sign in again.",
-                                    Toast.LENGTH_LONG).show();
-                            SessionManager.clear();
-                            Intent login = new Intent(MidwifeDashboardActivity.this, LoginActivity.class);
-                            login.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-                            startActivity(login);
-                            finish();
+                            redirectToLogin("Session expired or unauthorized. Please sign in again.");
                         } else {
                             Toast.makeText(MidwifeDashboardActivity.this,
                                     "Unable to load dashboard (HTTP " + response.code() + ")",
@@ -249,6 +272,7 @@ public class MidwifeDashboardActivity extends AppCompatActivity {
 
                     @Override
                     public void onFailure(Call<MidwifeDashboardResponse> call, Throwable t) {
+                        isDashboardFetching = false;
                         if (isFinishing() || isDestroyed()) return;
                         progressMidwifeDashboard.setVisibility(View.GONE);
                         ConnectionErrorDialog.show(

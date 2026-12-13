@@ -1,7 +1,7 @@
 package com.nibm.mothercare.pregnantmother;
 
 import com.nibm.mothercare.CropProfilePhotoActivity;
-import com.nibm.mothercare.LoginActivity;
+import com.nibm.mothercare.GetStartedActivity;
 import com.nibm.mothercare.ProfileImageHelper;
 import com.nibm.mothercare.R;
 import com.nibm.mothercare.RetrofitClient;
@@ -108,7 +108,6 @@ public class MotherProfileActivity extends AppCompatActivity {
         txtStatWeek.setText("--");
         txtStatDueDate.setText("--");
         loadLocalProfile();
-        syncProfileAndStats(false);
 
         layoutAvatarUpload.setOnClickListener(v -> openPhotoOptions());
         btnChangePhoto.setOnClickListener(v -> openPhotoOptions());
@@ -135,8 +134,8 @@ public class MotherProfileActivity extends AppCompatActivity {
             preferences.edit()
                     .remove("current_user_id")
                     .remove("mother_id")
-                    .apply();
-            Intent intent = new Intent(MotherProfileActivity.this, LoginActivity.class);
+                    .commit();
+            Intent intent = new Intent(MotherProfileActivity.this, GetStartedActivity.class);
             intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             startActivity(intent);
             finish();
